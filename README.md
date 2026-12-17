@@ -34,6 +34,7 @@ sent to Telegram, no order is ever sent to Bitget.
 - SL: opposite edge of the range. TP: `XAU_SESSION_RR` x risk (default 1.0). Forced exit at 20:00 UTC.
 - One setup per UTC day, none on Saturday/Sunday. `pnl_r` is stored net of Bitget fees (maker in, taker out).
 - Trade lifecycle: `PENDING` -> `OPEN` -> `CLOSED`, or `PENDING` -> `CANCELLED`. Only `CLOSED` trades count in winrate.
+- Daily summary: XAU paper trades get their own Telegram report and are excluded from the stored `daily_summaries`.
 
 Backtest reference (12/2025-12/2026, rr 1.0): 85 trades, winrate ~65%, +0.2R per trade after fees.
 

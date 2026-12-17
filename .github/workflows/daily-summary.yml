@@ -28,4 +28,5 @@ jobs:
           MIN_SIGNAL_SCORE: "3"
           WINRATE_ALERT_THRESHOLD: "45"
           TIMEZONE: Asia/Bangkok
+          XAU_SESSION_ENABLED: ${{ vars.XAU_SESSION_ENABLED || 'false' }}
         run: python -m src.main daily-summary

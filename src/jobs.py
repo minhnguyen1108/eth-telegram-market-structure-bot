@@ -698,6 +698,28 @@ def run_trade_evaluation() -> str:
     return f"Closed now: {closed_now}. Strategy winrates: {compact}."
 
 
+def daily_stats(trades: list[TradeSignal]) -> tuple[int, int, int, float, float]:
+    """(total, wins, losses, winrate %, total R) of closed trades."""
+    total = len(trades)
+    wins = sum(1 for trade in trades if trade.outcome == "WIN")
+    losses = sum(1 for trade in trades if trade.outcome == "LOSS")
+    total_r = round(sum(trade.pnl_r or 0 for trade in trades), 2)
+    winrate = round((wins / total) * 100, 2) if total else 0.0
+    return total, wins, losses, winrate, total_r
+
+
+def format_daily_report(title: str, stats: tuple[int, int, int, float, float]) -> str:
+    total, wins, losses, winrate, total_r = stats
+    return (
+        f"{title}\n"
+        f"Tổng lệnh: {total}\n"
+        f"Lệnh thắng: {wins}\n"
+        f"Lệnh thua: {losses}\n"
+        f"Winrate: {winrate:.2f}%\n"
+        f"Tổng R: {total_r:.2f}"
+    )
+
+
 def run_daily_summary() -> str:
     storage = init_storage()
     tz = ZoneInfo(settings.timezone)
@@ -707,17 +729,17 @@ def run_daily_summary() -> str:
     end_local = start_local + timedelta(days=1)
 
     trades = storage.list_closed_trades_between(start_local, end_local)
-    total = len(trades)
-    wins = sum(1 for trade in trades if trade.outcome == "WIN")
-    losses = sum(1 for trade in trades if trade.outcome == "LOSS")
-    total_r = round(sum(trade.pnl_r or 0 for trade in trades), 2)
-    winrate = round((wins / total) * 100, 2) if total else 0.0
+    # XAU paper trades get their own report so they never mix with the live bot's stats.
+    xau_trades = [trade for trade in trades if trade.strategy_version == XAU_STRATEGY_VERSION]
+    main_trades = [trade for trade in trades if trade.strategy_version != XAU_STRATEGY_VERSION]
+
+    main_stats = daily_stats(main_trades)
+    total, wins, losses, winrate, total_r = main_stats
     notes = (
         "Ngày này không có lệnh đóng."
         if total == 0
         else "Báo cáo tự động theo kết quả các lệnh đã đóng trong ngày."
     )
-
     storage.upsert_daily_summary(
         DailySummary(
             summary_date=target_date,
@@ -729,17 +751,16 @@ def run_daily_summary() -> str:
             notes=notes,
         )
     )
-
     send_telegram_message(
         settings.telegram_bot_token,
         settings.telegram_chat_id,
-        (
-            f"Báo cáo ngày {target_date}\n"
-            f"Tổng lệnh: {total}\n"
-            f"Lệnh thắng: {wins}\n"
-            f"Lệnh thua: {losses}\n"
-            f"Winrate: {winrate:.2f}%\n"
-            f"Tổng R: {total_r:.2f}"
-        ),
+        format_daily_report(f"Báo cáo ngày {target_date}", main_stats),
     )
+
+    if settings.xau_session_enabled or xau_trades:
+        send_telegram_message(
+            settings.telegram_bot_token,
+            settings.telegram_chat_id,
+            format_daily_report(f"Báo cáo ngày {target_date} - XAU London (PAPER, R đã trừ phí)", daily_stats(xau_trades)),
+        )
     return f"Daily summary updated for {target_date}."
