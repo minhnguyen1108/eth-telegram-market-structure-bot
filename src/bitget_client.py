@@ -6,10 +6,50 @@ import hmac
 import json
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 
 import requests
+
+from src.binance_client import Candle
+
+GRANULARITY_MINUTES = {"5m": 5, "15m": 15, "1H": 60, "4H": 240, "1D": 1440}
+
+
+def fetch_bitget_candles(
+    symbol: str,
+    granularity: str,
+    *,
+    limit: int = 200,
+    base_url: str = "https://api.bitget.com",
+    product_type: str = "USDT-FUTURES",
+) -> list[Candle]:
+    """Public futures candles (no auth), oldest first, closed candles only."""
+    if granularity not in GRANULARITY_MINUTES:
+        raise ValueError(f"Unsupported Bitget granularity: {granularity}")
+    response = requests.get(
+        f"{base_url.rstrip('/')}/api/v2/mix/market/candles",
+        params={"symbol": symbol, "productType": product_type, "granularity": granularity, "limit": limit},
+        timeout=30,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if data.get("code") != "00000":
+        raise RuntimeError(f"Bitget candles error {data.get('code')}: {data.get('msg')}")
+
+    interval = timedelta(minutes=GRANULARITY_MINUTES[granularity])
+    now = datetime.now(UTC)
+    candles = []
+    for row in data.get("data") or []:
+        open_time = datetime.fromtimestamp(int(row[0]) / 1000, tz=UTC)
+        close_time = open_time + interval - timedelta(milliseconds=1)
+        if close_time > now:  # drop the candle that is still forming
+            continue
+        candles.append(
+            Candle(open_time, float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5]), close_time)
+        )
+    return sorted(candles, key=lambda candle: candle.open_time)
 
 
 @dataclass(frozen=True)

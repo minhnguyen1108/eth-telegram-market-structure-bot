@@ -22,6 +22,21 @@ A valid setup requires:
 4. A confirmation candle appears as an `engulfing` candle or `pin bar`.
 5. The internal setup score is above the configured threshold.
 
+## XAU London Breakout-Retest (paper mode)
+
+Enabled with `XAU_SESSION_ENABLED=true` (GitHub repository variable). Paper only: signals are stored and
+sent to Telegram, no order is ever sent to Bitget.
+
+- Data: Bitget `XAUUSDT` USDT-M perpetual, 15m candles (public endpoint, no API key).
+- Asian range: high/low of candles opened 00:00-07:00 UTC.
+- Signal: the first 15m candle opened 07:00-10:00 UTC that closes outside the range.
+- Entry: limit at the broken edge, valid for 6 candles; cancelled if price does not retest.
+- SL: opposite edge of the range. TP: `XAU_SESSION_RR` x risk (default 1.0). Forced exit at 20:00 UTC.
+- One setup per UTC day, none on Saturday/Sunday. `pnl_r` is stored net of Bitget fees (maker in, taker out).
+- Trade lifecycle: `PENDING` -> `OPEN` -> `CLOSED`, or `PENDING` -> `CANCELLED`. Only `CLOSED` trades count in winrate.
+
+Backtest reference (12/2025-12/2026, rr 1.0): 85 trades, winrate ~65%, +0.2R per trade after fees.
+
 ## Automated Jobs
 
 The bot uses three jobs:

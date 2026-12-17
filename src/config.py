@@ -48,6 +48,9 @@ class Settings:
     max_open_trades_per_timeframe: int = int(os.getenv("MAX_OPEN_TRADES_PER_TIMEFRAME", "5"))
     winrate_alert_threshold: float = float(os.getenv("WINRATE_ALERT_THRESHOLD", "45"))
     timezone: str = os.getenv("TIMEZONE", "Asia/Bangkok")
+    xau_session_enabled: bool = os.getenv("XAU_SESSION_ENABLED", "false").lower() == "true"
+    xau_session_symbol: str = os.getenv("XAU_SESSION_SYMBOL", "XAUUSDT").upper()
+    xau_session_rr: float = float(os.getenv("XAU_SESSION_RR", "1.0"))
     send_scan_status_when_no_signal: bool = os.getenv("SEND_SCAN_STATUS_WHEN_NO_SIGNAL", "false").lower() == "true"
 
     @property

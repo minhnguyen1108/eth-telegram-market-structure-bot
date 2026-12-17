@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import logging
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from src.ai_trade_analyzer import analyze_trade_with_ai, format_ai_trade_review_message
-from src.bitget_client import BitgetClient
+from src.bitget_client import BitgetClient, fetch_bitget_candles
 from src.binance_client import Candle, fetch_klines
 from src.config import settings
 from src.models import AiTradeReview, DailySummary, StrategyInsight, TradeSignal
@@ -13,6 +14,12 @@ from src.strategy import build_signal
 from src.storage import get_storage
 from src.telegram_client import send_telegram_message
 from src.time_utils import utc_to_local_naive
+from src.xau_session_strategy import STRATEGY_VERSION as XAU_STRATEGY_VERSION
+from src.xau_session_strategy import TIMEFRAME as XAU_TIMEFRAME
+from src.xau_session_strategy import XauSessionParams, XauSetup, find_setup, replay_setup
+
+logger = logging.getLogger(__name__)
+SIDE_LABELS = {"LONG": "MUA", "SHORT": "BÁN"}
 
 
 def init_storage():
@@ -143,6 +150,71 @@ def is_weekend_trade(trigger_time: datetime) -> bool:
     return trigger_time.weekday() >= 5
 
 
+def xau_params() -> XauSessionParams:
+    return XauSessionParams(rr=settings.xau_session_rr)
+
+
+def fetch_xau_candles(limit: int) -> list[Candle]:
+    # Bitget perp candles: the backtest used this exact feed (Binance has no XAU market).
+    return fetch_bitget_candles(
+        settings.bitget_symbol(settings.xau_session_symbol),
+        XAU_TIMEFRAME,
+        limit=limit,
+        base_url=settings.bitget_base_url,
+        product_type=settings.bitget_product_type,
+    )
+
+
+def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
+    return (
+        f"[{signal.symbol}] PAPER - Lệnh chờ {SIDE_LABELS.get(signal.side, signal.side)} (London breakout-retest)\n"
+        f"Vùng phiên Á: {setup.range_low:.2f} - {setup.range_high:.2f}\n"
+        f"Limit: {signal.entry_price:.2f}\n"
+        f"SL: {signal.stop_loss:.2f}\n"
+        f"TP: {signal.take_profit:.2f}\n"
+        f"RR: {signal.risk_reward:.2f}\n"
+        f"Hiệu lực đến: {utc_to_local_naive(setup.expires_at):%H:%M} | "
+        f"Đóng bắt buộc: {utc_to_local_naive(setup.exit_at):%H:%M}\n"
+        f"Lý do: {signal.reason}"
+    )
+
+
+def scan_xau_session(storage, now: datetime | None = None) -> list[int]:
+    """Paper mode only: records and announces the setup, never sends orders to Bitget."""
+    setup = find_setup(fetch_xau_candles(limit=200), now or datetime.now(UTC), xau_params())
+    if setup is None:
+        return []
+    symbol = settings.xau_session_symbol
+    trigger_time = utc_to_local_naive(setup.signal_close_time)
+    # The first breakout of the day is deterministic, so later scans hit the same side + candle time.
+    if storage.latest_duplicate(symbol, setup.side, trigger_time, XAU_TIMEFRAME):
+        return []
+
+    signal = storage.create_trade_signal(
+        TradeSignal(
+            symbol=symbol,
+            timeframe=XAU_TIMEFRAME,
+            side=setup.side,
+            status="PENDING",
+            bias="session",
+            strategy_version=XAU_STRATEGY_VERSION,
+            signal_time=trigger_time,
+            entry_price=setup.entry_price,
+            stop_loss=setup.stop_loss,
+            take_profit=setup.take_profit,
+            risk_reward=settings.xau_session_rr,
+            signal_score=0,
+            reason="Nến M15 đóng ngoài vùng phiên Á trong giờ mở London, chờ giá retest cạnh vừa phá.",
+            setup_json=setup.to_json(),
+            bitget_order_status="PAPER",
+        )
+    )
+    send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, format_xau_pending_message(signal, setup))
+    signal.telegram_sent = True
+    storage.update_trade_signal(signal)
+    return [signal.id]
+
+
 def run_signal_scan() -> str:
     storage = init_storage()
     created_signals: list[int] = []
@@ -202,6 +274,9 @@ def run_signal_scan() -> str:
             storage.update_trade_signal(signal)
             created_signals.append(signal.id)
 
+    if settings.xau_session_enabled:
+        created_signals.extend(scan_xau_session(storage))
+
     if not created_signals:
         return "No trade setup found."
     return f"Created signals: {', '.join(str(signal_id) for signal_id in created_signals)}."
@@ -237,6 +312,9 @@ def resolve_trade_with_candles(trade: TradeSignal, candles: list[Candle]) -> tup
 def build_recommendation(closed_trades: list[TradeSignal], winrate: float) -> str:
     if not closed_trades:
         return "Chưa có đủ dữ liệu để đưa ra đề xuất."
+
+    if normalize_strategy_version(closed_trades[0].strategy_version) == XAU_STRATEGY_VERSION:
+        return "Paper mode: tiếp tục thu thập dữ liệu. Mốc backtest: WR ~65%, +0.2R/lệnh sau phí."
 
     score_threshold = strategy_min_score(closed_trades[0].strategy_version)
     by_side = Counter(trade.side for trade in closed_trades if trade.outcome == "LOSS")
@@ -314,7 +392,12 @@ def format_closed_trade_detail(trade: TradeSignal) -> str:
     strategy_version = normalize_strategy_version(trade.strategy_version)
     side_label = {"LONG": "MUA", "SHORT": "BÁN"}.get(trade.side, trade.side)
     outcome_label = {"WIN": "THẮNG", "LOSS": "THUA"}.get(trade.outcome or "", trade.outcome or "CHƯA RÕ")
-    close_reason = "Chạm TP" if trade.outcome == "WIN" else "Chạm SL" if trade.outcome == "LOSS" else "Đã đóng"
+    if trade.close_price is not None and trade.close_price == trade.take_profit:
+        close_reason = "Chạm TP"
+    elif trade.close_price is not None and trade.close_price == trade.stop_loss:
+        close_reason = "Chạm SL"
+    else:
+        close_reason = "Đóng cuối phiên"
     close_time = trade.close_time.strftime("%Y-%m-%d %H:%M") if trade.close_time else "Không rõ"
     close_price = trade.close_price if trade.close_price is not None else 0.0
     pnl_r = trade.pnl_r if trade.pnl_r is not None else 0.0
@@ -484,11 +567,57 @@ def _run_daily_summary_sql_legacy() -> str:
         return f"Daily summary updated for {target_date}."
 
 
+def evaluate_xau_trades(storage, trades: list[TradeSignal]) -> list[TradeSignal]:
+    """Replay PENDING/OPEN XAU paper trades on Bitget candles; return the ones closed in this run."""
+    if not trades:
+        return []
+    candles = fetch_xau_candles(limit=1000)
+    params = xau_params()
+    closed_now: list[TradeSignal] = []
+    for trade in trades:
+        setup = XauSetup.from_json(trade.setup_json)
+        if candles and candles[0].open_time > setup.signal_close_time:
+            # History window no longer reaches the signal: leave the trade untouched instead of guessing.
+            logger.warning("XAU trade #%s: candle history starts after its signal, skipped.", trade.id)
+            continue
+        result = replay_setup(setup, candles, params)
+        if result.status == trade.status:
+            continue
+        side_label = SIDE_LABELS.get(trade.side, trade.side)
+        if result.status == "CANCELLED":
+            trade.status = "CANCELLED"
+            trade.close_time = utc_to_local_naive(setup.expires_at)
+            storage.update_trade_signal(trade)
+            message = f"[{trade.symbol}] PAPER #{trade.id} {side_label}: huỷ lệnh chờ, giá không retest {trade.entry_price:.2f}."
+            send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, message)
+        elif result.status == "OPEN":
+            trade.status = "OPEN"
+            storage.update_trade_signal(trade)
+            message = (
+                f"[{trade.symbol}] PAPER #{trade.id} {side_label}: đã khớp {trade.entry_price:.2f} "
+                f"lúc {utc_to_local_naive(result.fill_time):%H:%M}. SL {trade.stop_loss:.2f} | TP {trade.take_profit:.2f}"
+            )
+            send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, message)
+        elif result.status == "CLOSED":
+            trade.status = "CLOSED"
+            trade.outcome = "WIN" if result.pnl_r > 0 else "LOSS"
+            trade.close_price = result.close_price
+            trade.close_time = utc_to_local_naive(result.close_time)
+            trade.pnl_r = result.pnl_r
+            storage.update_trade_signal(trade)
+            closed_now.append(trade)
+    return closed_now
+
+
 def run_trade_evaluation() -> str:
     storage = init_storage()
-    open_trades = storage.list_open_trades()
+    all_open_trades = storage.list_open_trades()
+    xau_trades = [trade for trade in all_open_trades if trade.strategy_version == XAU_STRATEGY_VERSION]
+    if settings.xau_session_enabled:
+        xau_trades += [trade for trade in storage.list_pending_trades() if trade.strategy_version == XAU_STRATEGY_VERSION]
+    open_trades = [trade for trade in all_open_trades if trade.strategy_version != XAU_STRATEGY_VERSION]
     candles_by_timeframe: dict[tuple[str, str], list[Candle]] = {}
-    recently_closed: list[TradeSignal] = []
+    recently_closed: list[TradeSignal] = evaluate_xau_trades(storage, xau_trades)
     for trade in open_trades:
         candle_key = (trade.symbol, trade.timeframe)
         if candle_key not in candles_by_timeframe:

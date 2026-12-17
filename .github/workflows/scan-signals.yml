@@ -43,4 +43,6 @@ jobs:
           WINRATE_ALERT_THRESHOLD: "45"
           TIMEZONE: Asia/Bangkok
           SEND_SCAN_STATUS_WHEN_NO_SIGNAL: "false"
+          XAU_SESSION_ENABLED: ${{ vars.XAU_SESSION_ENABLED || 'false' }}
+          XAU_SESSION_RR: ${{ vars.XAU_SESSION_RR || '1.0' }}
         run: python -m src.main scan
