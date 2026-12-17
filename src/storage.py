@@ -19,6 +19,7 @@ class TradeStorage(Protocol):
     def create_trade_signal(self, signal: TradeSignal) -> TradeSignal: ...
     def update_trade_signal(self, signal: TradeSignal) -> TradeSignal: ...
     def list_open_trades(self) -> list[TradeSignal]: ...
+    def list_pending_trades(self) -> list[TradeSignal]: ...
     def list_closed_trades(self) -> list[TradeSignal]: ...
     def list_closed_trades_between(self, start_local: datetime, end_local: datetime) -> list[TradeSignal]: ...
     def upsert_strategy_insight(self, insight: StrategyInsight) -> StrategyInsight: ...
@@ -251,6 +252,13 @@ class SqlStorage:
                 session.expunge(trade)
             return trades
 
+    def list_pending_trades(self) -> list[TradeSignal]:
+        with SessionLocal() as session:
+            trades = session.execute(select(TradeSignal).where(TradeSignal.status == "PENDING")).scalars().all()
+            for trade in trades:
+                session.expunge(trade)
+            return trades
+
     def list_closed_trades(self) -> list[TradeSignal]:
         with SessionLocal() as session:
             trades = session.execute(select(TradeSignal).where(TradeSignal.status == "CLOSED")).scalars().all()
@@ -420,6 +428,12 @@ class FirestoreStorage:
         return [
             trade_signal_from_document(snapshot.to_dict())
             for snapshot in self.collection("trade_signals").where("status", "==", "OPEN").stream()
+        ]
+
+    def list_pending_trades(self) -> list[TradeSignal]:
+        return [
+            trade_signal_from_document(snapshot.to_dict())
+            for snapshot in self.collection("trade_signals").where("status", "==", "PENDING").stream()
         ]
 
     def list_closed_trades(self) -> list[TradeSignal]:

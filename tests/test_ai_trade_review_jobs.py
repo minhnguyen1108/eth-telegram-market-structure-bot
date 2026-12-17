@@ -157,6 +157,7 @@ class AiTradeReviewJobsTest(unittest.TestCase):
             min_signal_score=3,
             swing_min_signal_score=3,
             winrate_alert_threshold=45,
+            xau_session_enabled=False,
         )
         candles = [
             Candle(
