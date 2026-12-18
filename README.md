@@ -56,7 +56,29 @@ intraday breakouts fail. Paper only, same Bitget feed (4H candles aggregated int
 - Trailing state lives in `setup_json` (`stop_loss`, `last_day`), no schema change.
 
 Backtest reference (PAXGUSDT 12/2023-11/2026, 20 bars, 2x ATR, CFD cost): 23 trades, +0.95R per trade, profitable each year,
-but helped by gold's bull market (longs +10.5R, shorts -2.5R). Overnight swap is not modelled.
+but helped by gold's bull market (15 longs +23.3R, 8 shorts -1.5R). Overnight swap / funding is not modelled.
+
+## XAU live trading on Bitget (opt-in)
+
+`XAU_LIVE_ENABLED=true` mirrors each new XAU paper signal with real Bitget USDT-M orders. The paper record keeps
+its own R results; live state is stored per signal in `bitget_order_status` and `bitget_live_json`.
+
+Requirements, checked before every entry (otherwise the signal is marked `LIVE_SKIPPED` and nothing is sent):
+- Futures account in **hedge mode** (both legs trade XAUUSDT and must not net out).
+- Leverage set on Bitget so that `stop distance % x leverage < 50%` (e.g. 5x for the D1 stop of ~6%).
+- Secrets `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` (trade permission only, no withdrawal).
+  Keep `BITGET_TRADING_ENABLED=false` unless the old ETH strategy should trade live too.
+
+Behaviour:
+- Size = `XAU_LIVE_RISK_PCT` % of account equity / stop distance, rounded down to 0.01 oz, capped at `XAU_LIVE_MAX_SIZE` oz.
+- London: only days that pass the ATR filter. GTC limit at the broken edge; after a (partial) fill the rest is
+  cancelled and a size-bound SL (`loss_plan`) and TP (`profit_plan`) are placed; unfilled orders are cancelled at
+  expiry; open legs are closed at market at 20:00 UTC.
+- D1 trend: market entry (skipped if more than 24 h after the daily close) with a size-bound SL placed in the same
+  run; the exchange SL follows the paper trailing stop; the leg is closed when the paper trade exits.
+- Both scan and evaluate runs sync live legs, so a fresh London fill is unprotected for at most ~8 minutes.
+- Sync keeps running with `XAU_LIVE_ENABLED=false` while live legs are open; the flag only gates new entries.
+- If SL/TP cannot be placed the leg is closed at market (`LIVE_FAILED`) and Telegram alerts.
 
 ## Automated Jobs
 

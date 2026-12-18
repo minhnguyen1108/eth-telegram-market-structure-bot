@@ -7,7 +7,8 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import requests
@@ -78,23 +79,40 @@ class BitgetClient:
         digest = hmac.new(self.api_secret.encode(), payload.encode(), hashlib.sha256).digest()
         return base64.b64encode(digest).decode()
 
-    def _post(self, request_path: str, payload: dict) -> dict:
-        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    def _headers(self, method: str, request_path: str, body: str = "") -> dict[str, str]:
         timestamp = str(int(time.time() * 1000))
-        headers = {
+        return {
             "ACCESS-KEY": self.api_key,
-            "ACCESS-SIGN": self._sign(timestamp, "POST", request_path, body),
+            "ACCESS-SIGN": self._sign(timestamp, method, request_path, body),
             "ACCESS-TIMESTAMP": timestamp,
             "ACCESS-PASSPHRASE": self.passphrase,
             "Content-Type": "application/json",
             "locale": "en-US",
         }
+
+    def _get(self, request_path: str, params: dict[str, str]) -> dict:
+        # Bitget signs GET requests over the path plus the exact query string that is sent.
+        query = urlencode(params)
+        signed_path = f"{request_path}?{query}" if query else request_path
+        response = requests.get(
+            f"{self.base_url}{signed_path}",
+            headers=self._headers("GET", signed_path),
+            timeout=30,
+        )
+        return self._parse(response)
+
+    def _post(self, request_path: str, payload: dict) -> dict:
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
         response = requests.post(
             f"{self.base_url}{request_path}",
-            headers=headers,
+            headers=self._headers("POST", request_path, body),
             data=body.encode("utf-8"),
             timeout=30,
         )
+        return self._parse(response)
+
+    @staticmethod
+    def _parse(response: requests.Response) -> dict:
         try:
             data = response.json()
         except ValueError:
@@ -156,3 +174,144 @@ class BitgetClient:
             client_oid=order_data.get("clientOid") or client_oid,
             raw_response=data,
         )
+
+    # --- Order management used by the XAU live executor (hedge position mode) ---
+
+    def get_account(self, *, symbol: str, product_type: str, margin_coin: str) -> dict:
+        """Futures account of one margin coin: accountEquity, posMode, isolated/crossed leverage."""
+        data = self._get(
+            "/api/v2/mix/account/account",
+            {"symbol": symbol, "productType": product_type, "marginCoin": margin_coin},
+        )
+        return data.get("data") or {}
+
+    def place_order(
+        self,
+        *,
+        symbol: str,
+        product_type: str,
+        margin_mode: str,
+        margin_coin: str,
+        size: float,
+        hold_side: str,
+        trade_side: str,
+        client_oid: str,
+        price: float | None = None,
+    ) -> BitgetOrderResult:
+        """Hedge mode order without preset TP/SL: limit when price is given, market otherwise.
+
+        Bitget hedge mode uses the position direction as `side` for both opening and closing,
+        so closing a long is side=buy + tradeSide=close.
+        """
+        payload = {
+            "symbol": symbol,
+            "productType": product_type,
+            "marginMode": margin_mode,
+            "marginCoin": margin_coin,
+            "size": format_size(size),
+            "side": "buy" if hold_side == "long" else "sell",
+            "tradeSide": trade_side,
+            "orderType": "market" if price is None else "limit",
+            "clientOid": client_oid,
+        }
+        if price is not None:
+            payload["price"] = self._format_price(price)
+            payload["force"] = "gtc"
+        data = self._post("/api/v2/mix/order/place-order", payload)
+        order_data = data.get("data") or {}
+        return BitgetOrderResult(
+            order_id=order_data.get("orderId"),
+            client_oid=order_data.get("clientOid") or client_oid,
+            raw_response=data,
+        )
+
+    def get_order(self, *, symbol: str, product_type: str, order_id: str) -> dict:
+        """Order detail: state (live/partially_filled/filled/canceled), baseVolume, priceAvg."""
+        data = self._get(
+            "/api/v2/mix/order/detail",
+            {"symbol": symbol, "productType": product_type, "orderId": order_id},
+        )
+        return data.get("data") or {}
+
+    def cancel_order(self, *, symbol: str, product_type: str, margin_coin: str, order_id: str) -> dict:
+        return self._post(
+            "/api/v2/mix/order/cancel-order",
+            {"symbol": symbol, "productType": product_type, "marginCoin": margin_coin, "orderId": order_id},
+        )
+
+    def place_tpsl(
+        self,
+        *,
+        symbol: str,
+        product_type: str,
+        margin_coin: str,
+        plan_type: str,
+        trigger_price: float,
+        hold_side: str,
+        size: float,
+        client_oid: str,
+    ) -> str | None:
+        """Size-bound TP (profit_plan) or SL (loss_plan) that closes at market when triggered.
+
+        Size-bound plans only close this leg, so two legs sharing one hedge position stay independent.
+        """
+        data = self._post(
+            "/api/v2/mix/order/place-tpsl-order",
+            {
+                "marginCoin": margin_coin,
+                "productType": product_type,
+                "symbol": symbol,
+                "planType": plan_type,
+                "triggerPrice": self._format_price(trigger_price),
+                "triggerType": "fill_price",
+                "holdSide": hold_side,
+                "size": format_size(size),
+                "clientOid": client_oid,
+            },
+        )
+        return (data.get("data") or {}).get("orderId")
+
+    def modify_tpsl(
+        self, *, symbol: str, product_type: str, margin_coin: str, order_id: str, trigger_price: float, size: float
+    ) -> dict:
+        return self._post(
+            "/api/v2/mix/order/modify-tpsl-order",
+            {
+                "orderId": order_id,
+                "marginCoin": margin_coin,
+                "productType": product_type,
+                "symbol": symbol,
+                "triggerPrice": self._format_price(trigger_price),
+                "triggerType": "fill_price",
+                "size": format_size(size),
+            },
+        )
+
+    def cancel_plan(self, *, symbol: str, product_type: str, margin_coin: str, order_id: str, plan_type: str) -> dict:
+        return self._post(
+            "/api/v2/mix/order/cancel-plan-order",
+            {
+                "symbol": symbol,
+                "productType": product_type,
+                "marginCoin": margin_coin,
+                "orderId": order_id,
+                "planType": plan_type,
+            },
+        )
+
+    def pending_tpsl_ids(self, *, symbol: str, product_type: str) -> set[str]:
+        """Order ids of every TP/SL plan still waiting to trigger on this symbol."""
+        data = self._get(
+            "/api/v2/mix/order/orders-plan-pending",
+            {"planType": "profit_loss", "productType": product_type, "symbol": symbol, "limit": "100"},
+        )
+        entries = (data.get("data") or {}).get("entrustedList") or []
+        return {str(entry["orderId"]) for entry in entries if entry.get("orderId")}
+
+
+def format_size(size: float, step: str = "0.01") -> str:
+    """Round a base-coin size DOWN to the contract step, so sizing never exceeds the intended risk."""
+    step_value = Decimal(step)
+    rounded = (Decimal(str(size)) / step_value).quantize(Decimal("1"), rounding=ROUND_DOWN) * step_value
+    decimals = max(0, -step_value.as_tuple().exponent)
+    return f"{rounded:.{decimals}f}"

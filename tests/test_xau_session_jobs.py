@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.jobs import evaluate_xau_trades, scan_xau_session
+from src.jobs import evaluate_xau_trades, scan_xau_session, sync_xau_live
 from src.xau_trend_strategy import DailyBar
 from test_xau_session_strategy import MONDAY, STEP, asian_session, at, candle
 
@@ -19,6 +19,10 @@ FAKE_SETTINGS = SimpleNamespace(
     xau_session_min_atr_pct=1.4,
     telegram_bot_token="token",
     telegram_chat_id="chat",
+    xau_live_enabled=False,
+    bitget_api_key="",
+    bitget_api_secret="",
+    bitget_api_passphrase="",
 )
 BREAKOUT_DAY = asian_session() + [candle(at(MONDAY, 7), 105, 113, 105, 112)]
 
@@ -128,6 +132,29 @@ class XauSessionJobsTest(unittest.TestCase):
 
         self.assertEqual((closed, storage.signals[0].status), ([], "CANCELLED"))
         self.assertIn("huỷ", telegram.call_args.args[2])
+
+    def test_live_order_only_on_days_that_pass_the_atr_filter(self) -> None:
+        live_settings = SimpleNamespace(**{**vars(FAKE_SETTINGS), "xau_live_enabled": True})
+        for spread, expect_live in ((1.0, True), (0.5, False)):
+            storage = FakeStorage()
+            with (
+                patch("src.jobs.settings", live_settings),
+                patch("src.jobs.fetch_xau_candles", return_value=BREAKOUT_DAY),
+                patch("src.jobs.send_telegram_message") as telegram,
+                patch("src.jobs.start_xau_live", return_value="LIVE: Limit") as start_live,
+            ):
+                scan_xau_session(storage, now=at(MONDAY, 7, 16), bars=daily_history(spread))
+            self.assertEqual(start_live.called, expect_live)
+            if expect_live:
+                self.assertEqual(start_live.call_args.kwargs["limit_price"], 110)
+                self.assertIn("LIVE: Limit", telegram.call_args.args[2])
+            else:
+                self.assertIn("LIVE: bỏ qua, biến động thấp", telegram.call_args.args[2])
+
+    def test_live_sync_needs_credentials(self) -> None:
+        storage = FakeStorage()  # has no list_live_trades: calling it would raise
+        with patch("src.jobs.settings", FAKE_SETTINGS):
+            sync_xau_live(storage)
 
     def test_trade_is_skipped_when_history_does_not_reach_signal(self) -> None:
         storage = FakeStorage()

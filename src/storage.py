@@ -20,6 +20,7 @@ class TradeStorage(Protocol):
     def update_trade_signal(self, signal: TradeSignal) -> TradeSignal: ...
     def list_open_trades(self) -> list[TradeSignal]: ...
     def list_pending_trades(self) -> list[TradeSignal]: ...
+    def list_live_trades(self, statuses: list[str]) -> list[TradeSignal]: ...
     def list_closed_trades(self) -> list[TradeSignal]: ...
     def list_closed_trades_between(self, start_local: datetime, end_local: datetime) -> list[TradeSignal]: ...
     def upsert_strategy_insight(self, insight: StrategyInsight) -> StrategyInsight: ...
@@ -71,6 +72,7 @@ def trade_signal_to_document(signal: TradeSignal) -> dict[str, Any]:
         "bitget_client_oid": signal.bitget_client_oid,
         "bitget_order_status": signal.bitget_order_status,
         "bitget_error": signal.bitget_error,
+        "bitget_live_json": signal.bitget_live_json,
         "created_at": signal.created_at or local_now_naive(),
         "updated_at": local_now_naive(),
         "duplicate_key": f"{signal.symbol}:{signal.side}:{signal.timeframe}",
@@ -103,6 +105,7 @@ def trade_signal_from_document(document: dict[str, Any]) -> TradeSignal:
         bitget_client_oid=document.get("bitget_client_oid"),
         bitget_order_status=document.get("bitget_order_status"),
         bitget_error=document.get("bitget_error"),
+        bitget_live_json=document.get("bitget_live_json"),
         created_at=normalize_datetime(document.get("created_at")) or local_now_naive(),
         updated_at=normalize_datetime(document.get("updated_at")) or local_now_naive(),
     )
@@ -255,6 +258,15 @@ class SqlStorage:
     def list_pending_trades(self) -> list[TradeSignal]:
         with SessionLocal() as session:
             trades = session.execute(select(TradeSignal).where(TradeSignal.status == "PENDING")).scalars().all()
+            for trade in trades:
+                session.expunge(trade)
+            return trades
+
+    def list_live_trades(self, statuses: list[str]) -> list[TradeSignal]:
+        with SessionLocal() as session:
+            trades = session.execute(
+                select(TradeSignal).where(TradeSignal.bitget_order_status.in_(statuses))
+            ).scalars().all()
             for trade in trades:
                 session.expunge(trade)
             return trades
@@ -434,6 +446,12 @@ class FirestoreStorage:
         return [
             trade_signal_from_document(snapshot.to_dict())
             for snapshot in self.collection("trade_signals").where("status", "==", "PENDING").stream()
+        ]
+
+    def list_live_trades(self, statuses: list[str]) -> list[TradeSignal]:
+        return [
+            trade_signal_from_document(snapshot.to_dict())
+            for snapshot in self.collection("trade_signals").where("bitget_order_status", "in", statuses).stream()
         ]
 
     def list_closed_trades(self) -> list[TradeSignal]:
