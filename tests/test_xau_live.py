@@ -19,16 +19,16 @@ from src.xau_live import (
     LiveCheckError,
     LiveConfig,
     LiveLeg,
+    LIVE_ORDER_SIZE_OZ,
     LiveTimes,
     check_account,
     open_leg,
-    position_size,
     sync_leg,
 )
 
 CONFIG = LiveConfig(
     symbol="XAUUSDT", product_type="USDT-FUTURES", margin_mode="isolated", margin_coin="USDT",
-    risk_pct=1.0, max_size=5.0,
+    size=LIVE_ORDER_SIZE_OZ,
 )
 NOW = datetime(2026, 12, 18, 8, 0, tzinfo=UTC)
 LONDON_TIMES = LiveTimes(expires_at=NOW + timedelta(hours=1), exit_at=NOW + timedelta(hours=12))
@@ -42,7 +42,7 @@ class FakeClient:
         self.account = {"posMode": pos_mode, "isolatedLongLever": leverage, "isolatedShortLever": leverage,
                         "accountEquity": equity}
         self.orders: list[dict] = []
-        self.order_states: list[dict] = [{"state": "filled", "baseVolume": "3.1", "priceAvg": "3690.4"}]
+        self.order_states: list[dict] = [{"state": "filled", "baseVolume": "2", "priceAvg": "3690.4"}]
         self.plans: list[dict] = []
         self.pending: set[str] = set()
         self.cancelled_orders: list[str] = []
@@ -113,16 +113,9 @@ def leg_of(trade: TradeSignal) -> LiveLeg:
     return LiveLeg.from_json(trade.bitget_live_json)
 
 
-class SizingTest(unittest.TestCase):
-    def test_size_risks_the_configured_share_of_equity_rounded_down(self) -> None:
-        # 1% of 10,000 = 100 USDT over a 32.22 stop = 3.103 oz -> 3.10
-        self.assertEqual(position_size(10_000, 1.0, 32.22, 5.0), 3.10)
-
-    def test_size_is_capped(self) -> None:
-        self.assertEqual(position_size(1_000_000, 1.0, 32.22, 0.5), 0.5)
-
-    def test_size_below_minimum_is_zero(self) -> None:
-        self.assertEqual(position_size(100, 0.5, 212.0, 5.0), 0.0)
+class AccountCheckTest(unittest.TestCase):
+    def test_fixed_size_is_two_hundredths_of_a_lot(self) -> None:
+        self.assertEqual(LIVE_ORDER_SIZE_OZ, 2.0)  # 0.02 lot x 100 oz
 
     def test_account_must_be_in_hedge_mode(self) -> None:
         with self.assertRaisesRegex(LiveCheckError, "Hedge"):
@@ -135,12 +128,12 @@ class SizingTest(unittest.TestCase):
 
 
 class LondonLiveTest(unittest.TestCase):
-    def test_limit_order_is_sent_with_risk_based_size(self) -> None:
+    def test_limit_order_is_sent_with_the_fixed_size(self) -> None:
         client = FakeClient()
         trade = open_london(client)
         order = client.orders[0]
         self.assertEqual(trade.bitget_order_status, LIVE_PENDING)
-        self.assertEqual((order["price"], order["size"], order["hold_side"], order["trade_side"]), (3690.40, 3.10, "long", "open"))
+        self.assertEqual((order["price"], order["size"], order["hold_side"], order["trade_side"]), (3690.40, 2.0, "long", "open"))
         self.assertEqual(order["client_oid"], "xau-55-entry")
         self.assertEqual(client.plans, [])  # protection comes only after the fill
 
@@ -156,8 +149,8 @@ class LondonLiveTest(unittest.TestCase):
         message = sync_leg(client, CONFIG, trade, now=NOW, times=LONDON_TIMES)
         self.assertEqual(trade.bitget_order_status, LIVE_OPEN)
         self.assertEqual([(p["plan_type"], p["trigger_price"], p["size"]) for p in client.plans],
-                         [("loss_plan", 3658.18, 3.1), ("profit_plan", 3722.62, 3.1)])
-        self.assertIn("đã khớp 3.10 oz", message)
+                         [("loss_plan", 3658.18, 2.0), ("profit_plan", 3722.62, 2.0)])
+        self.assertIn("đã khớp 2.00 oz", message)
 
     def test_partial_fill_cancels_the_rest_and_protects_the_filled_size(self) -> None:
         client = FakeClient()
@@ -199,7 +192,7 @@ class LondonLiveTest(unittest.TestCase):
         sync_leg(client, CONFIG, trade, now=NOW, times=LONDON_TIMES)
         sync_leg(client, CONFIG, trade, now=LONDON_TIMES.exit_at, times=LONDON_TIMES)
         close = client.orders[-1]
-        self.assertEqual((close["trade_side"], close["size"], close["hold_side"]), ("close", 3.1, "long"))
+        self.assertEqual((close["trade_side"], close["size"], close["hold_side"]), ("close", 2.0, "long"))
         self.assertNotIn("price", close)
         self.assertEqual(sorted(client.cancelled_plans), ["p1", "p2"])
         self.assertEqual(leg_of(trade).close_reason, "TIME")
@@ -240,7 +233,7 @@ class LondonLiveTest(unittest.TestCase):
 class TrendLiveTest(unittest.TestCase):
     def open_trend(self, client: FakeClient) -> TradeSignal:
         trade = trend_trade()
-        client.order_states = [{"state": "filled", "baseVolume": "0.47", "priceAvg": "3701.5"}]
+        client.order_states = [{"state": "filled", "baseVolume": "2", "priceAvg": "3701.5"}]
         open_leg(client, CONFIG, trade, limit_price=None, risk_per_oz=212.0, now=NOW, times=TREND_TIMES)
         return trade
 
@@ -248,7 +241,7 @@ class TrendLiveTest(unittest.TestCase):
         client = FakeClient()
         trade = self.open_trend(client)
         self.assertIsNone(client.orders[0]["price"])  # market order
-        self.assertEqual(client.orders[0]["size"], 0.47)  # 100 USDT / 212
+        self.assertEqual(client.orders[0]["size"], 2.0)
         self.assertEqual(trade.bitget_order_status, LIVE_OPEN)
         self.assertEqual([p["plan_type"] for p in client.plans], ["loss_plan"])
 

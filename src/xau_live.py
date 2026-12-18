@@ -15,7 +15,7 @@ from datetime import datetime
 
 import requests
 
-from src.bitget_client import BitgetClient, format_size
+from src.bitget_client import BitgetClient
 from src.models import TradeSignal
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,9 @@ LIVE_SKIPPED = "LIVE_SKIPPED"      # no order sent (filter, size, account check)
 LIVE_FAILED = "LIVE_FAILED"        # an order step failed; see bitget_error
 ACTIVE_LIVE_STATUSES = [LIVE_PENDING, LIVE_OPEN]
 
-MIN_SIZE = 0.01  # XAUUSDT minTradeNum, in oz
+OZ_PER_LOT = 100
+LIVE_ORDER_LOTS = 0.02  # fixed size of every live XAU order, chosen by the owner (not risk-based)
+LIVE_ORDER_SIZE_OZ = LIVE_ORDER_LOTS * OZ_PER_LOT  # Bitget XAUUSDT sizes are in oz: 0.02 lot = 2 oz
 # Stop distance (fraction of price) x leverage must stay below this, so the stop fires well before liquidation.
 MAX_LEVERAGED_STOP = 0.5
 BITGET_ERRORS = (requests.RequestException, RuntimeError, ValueError, KeyError)
@@ -44,8 +46,7 @@ class LiveConfig:
     product_type: str
     margin_mode: str
     margin_coin: str
-    risk_pct: float
-    max_size: float
+    size: float  # oz per order
 
 
 @dataclass(frozen=True)
@@ -78,15 +79,6 @@ class LiveTimes:
 
 def hold_side_of(side: str) -> str:
     return "long" if side == "LONG" else "short"
-
-
-def position_size(equity: float, risk_pct: float, stop_distance: float, max_size: float) -> float:
-    """Oz to trade so that hitting the stop loses risk_pct of equity; 0 when below the minimum size."""
-    if equity <= 0 or stop_distance <= 0:
-        return 0.0
-    size = min(equity * risk_pct / 100 / stop_distance, max_size)
-    size = float(format_size(size))
-    return size if size >= MIN_SIZE else 0.0
 
 
 def check_account(client: BitgetClient, config: LiveConfig, side: str, entry: float, stop: float) -> float:
@@ -149,11 +141,7 @@ def open_leg(
         _save(trade, LIVE_FAILED, None, f"account: {exc}")
         return f"LIVE: lỗi đọc tài khoản Bitget, không vào lệnh ({exc})."
 
-    size = position_size(equity, config.risk_pct, risk_per_oz, config.max_size)
-    if size <= 0:
-        _save(trade, LIVE_SKIPPED, None, "size below minimum")
-        return f"LIVE: khối lượng tính ra nhỏ hơn {MIN_SIZE} oz, không vào lệnh."
-
+    size = config.size
     leg = LiveLeg(hold_side=hold_side_of(trade.side), size=size, stop_price=trade.stop_loss)
     try:
         result = client.place_order(
@@ -176,7 +164,8 @@ def open_leg(
     _save(trade, LIVE_PENDING, leg)
     risk_usdt = size * risk_per_oz
     order_label = f"Limit {limit_price:.2f}" if limit_price is not None else "Market"
-    note = f"LIVE: {order_label} {size:.2f} oz, rủi ro ~${risk_usdt:.2f} ({risk_usdt / equity * 100:.2f}% vốn)."
+    share = f" ({risk_usdt / equity * 100:.2f}% vốn)" if equity > 0 else ""
+    note = f"LIVE: {order_label} {size:.2f} oz, rủi ro ~${risk_usdt:.2f}{share}."
     if limit_price is None:
         follow_up = sync_leg(client, config, trade, now=now, times=times)
         if follow_up:

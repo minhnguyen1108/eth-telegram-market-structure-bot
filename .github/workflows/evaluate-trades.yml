@@ -39,9 +39,6 @@ jobs:
           XAU_TREND_ENABLED: ${{ vars.XAU_TREND_ENABLED || 'false' }}
           XAU_TREND_LOOKBACK: ${{ vars.XAU_TREND_LOOKBACK || '20' }}
           XAU_TREND_ATR_MULT: ${{ vars.XAU_TREND_ATR_MULT || '2.0' }}
-          XAU_LIVE_ENABLED: ${{ vars.XAU_LIVE_ENABLED || 'false' }}
-          XAU_LIVE_RISK_PCT: ${{ vars.XAU_LIVE_RISK_PCT || '0.5' }}
-          XAU_LIVE_MAX_SIZE: ${{ vars.XAU_LIVE_MAX_SIZE || '1.0' }}
           BITGET_SYMBOL_MAP: ${{ vars.BITGET_SYMBOL_MAP || 'XAUUSDT:XAUUSDT' }}
           BITGET_PRODUCT_TYPE: ${{ vars.BITGET_PRODUCT_TYPE || 'USDT-FUTURES' }}
           BITGET_API_KEY: ${{ secrets.BITGET_API_KEY }}

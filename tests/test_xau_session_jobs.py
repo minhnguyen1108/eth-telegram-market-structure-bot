@@ -19,7 +19,6 @@ FAKE_SETTINGS = SimpleNamespace(
     xau_session_min_atr_pct=1.4,
     telegram_bot_token="token",
     telegram_chat_id="chat",
-    xau_live_enabled=False,
     bitget_api_key="",
     bitget_api_secret="",
     bitget_api_passphrase="",
@@ -134,7 +133,9 @@ class XauSessionJobsTest(unittest.TestCase):
         self.assertIn("huỷ", telegram.call_args.args[2])
 
     def test_live_order_only_on_days_that_pass_the_atr_filter(self) -> None:
-        live_settings = SimpleNamespace(**{**vars(FAKE_SETTINGS), "xau_live_enabled": True})
+        live_settings = SimpleNamespace(
+            **{**vars(FAKE_SETTINGS), "bitget_api_key": "k", "bitget_api_secret": "s", "bitget_api_passphrase": "p"}
+        )
         for spread, expect_live in ((1.0, True), (0.5, False)):
             storage = FakeStorage()
             with (

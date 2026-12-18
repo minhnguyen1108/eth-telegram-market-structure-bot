@@ -26,7 +26,7 @@ from src.xau_trend_strategy import TIMEFRAME as XAU_TREND_TIMEFRAME
 from src.xau_trend_strategy import DailyBar, TrendParams, TrendPosition, atr_pct_before, daily_bars
 from src.xau_trend_strategy import advance as advance_trend
 from src.xau_trend_strategy import find_entry as find_trend_entry
-from src.xau_live import ACTIVE_LIVE_STATUSES, LiveConfig, LiveTimes, open_leg, sync_leg
+from src.xau_live import ACTIVE_LIVE_STATUSES, LIVE_ORDER_SIZE_OZ, LiveConfig, LiveTimes, open_leg, sync_leg
 
 logger = logging.getLogger(__name__)
 SIDE_LABELS = {"LONG": "MUA", "SHORT": "BÁN"}
@@ -228,8 +228,7 @@ def xau_live_config() -> LiveConfig:
         product_type=settings.bitget_product_type,
         margin_mode=settings.bitget_margin_mode,
         margin_coin=settings.bitget_margin_coin,
-        risk_pct=settings.xau_live_risk_pct,
-        max_size=settings.xau_live_max_size,
+        size=LIVE_ORDER_SIZE_OZ,
     )
 
 
@@ -241,11 +240,9 @@ def xau_live_times(trade: TradeSignal) -> LiveTimes:
 
 
 def start_xau_live(signal: TradeSignal, *, limit_price: float | None, risk_per_oz: float, now: datetime) -> str | None:
-    """Mirror a new paper signal with a real order when live trading is on; returns a note for the alert."""
-    if not settings.xau_live_enabled:
-        return None
+    """Mirror a new paper signal with a real order; Bitget credentials are the only on/off switch."""
     if not live_credentials_configured():
-        return "LIVE: thiếu BITGET_API_KEY / SECRET / PASSPHRASE, không vào lệnh thật."
+        return None
     return open_leg(
         xau_live_client(),
         xau_live_config(),
@@ -260,8 +257,7 @@ def start_xau_live(signal: TradeSignal, *, limit_price: float | None, risk_per_o
 def sync_xau_live(storage, now: datetime | None = None) -> None:
     """Advance every live XAU leg (fills, SL/TP, time exit, trailing stop) and alert on changes.
 
-    Runs whenever credentials exist, even with XAU_LIVE_ENABLED off, so legs opened before a
-    switch-off still get their time exit and stop updates.
+    Runs whenever credentials exist, the same condition that opens live legs.
     """
     if not live_credentials_configured():
         return
@@ -294,7 +290,7 @@ def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
 
 
 def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] | None = None) -> list[int]:
-    """Records and announces the setup; with XAU_LIVE_ENABLED a real limit order mirrors it (ATR filter passed)."""
+    """Records and announces the setup; with Bitget credentials a real limit order mirrors it (ATR filter passed)."""
     now = now or datetime.now(UTC)
     setup = find_setup(fetch_xau_candles(limit=200), now, xau_params())
     if setup is None:
@@ -338,7 +334,7 @@ def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] 
         )
     else:
         # Low-volatility days lost money in every backtest year: tracked on paper only.
-        live_note = "LIVE: bỏ qua, biến động thấp." if settings.xau_live_enabled else None
+        live_note = "LIVE: bỏ qua, biến động thấp." if live_credentials_configured() else None
     if live_note:
         message += "\n" + live_note
     send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, message)
@@ -409,7 +405,7 @@ def scan_xau_trend(storage, now: datetime | None = None, bars: list[DailyBar] | 
     message = format_xau_trend_entry_message(signal, position)
     signal_close = datetime(position.signal_day.year, position.signal_day.month, position.signal_day.day, tzinfo=UTC)
     if now - (signal_close + timedelta(days=1)) > MAX_LIVE_TREND_DELAY:
-        live_note = "LIVE: bỏ qua, tín hiệu đã quá 24 giờ sau giá đóng ngày." if settings.xau_live_enabled else None
+        live_note = "LIVE: bỏ qua, tín hiệu đã quá 24 giờ sau giá đóng ngày." if live_credentials_configured() else None
     else:
         live_note = start_xau_live(signal, limit_price=None, risk_per_oz=position.initial_risk, now=now)
     if live_note:
