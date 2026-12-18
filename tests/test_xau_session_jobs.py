@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -9,15 +10,27 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.jobs import evaluate_xau_trades, scan_xau_session
+from src.xau_trend_strategy import DailyBar
 from test_xau_session_strategy import MONDAY, STEP, asian_session, at, candle
 
 FAKE_SETTINGS = SimpleNamespace(
     xau_session_symbol="XAUUSDT",
     xau_session_rr=1.0,
+    xau_session_min_atr_pct=1.4,
     telegram_bot_token="token",
     telegram_chat_id="chat",
 )
 BREAKOUT_DAY = asian_session() + [candle(at(MONDAY, 7), 105, 113, 105, 112)]
+
+
+def daily_history(spread: float) -> list[DailyBar]:
+    """20 weekday bars before MONDAY at price 100: ATR% = 2 * spread."""
+    bars, day = [], MONDAY.date() - timedelta(days=1)
+    while len(bars) < 20:
+        if day.weekday() < 5:
+            bars.append(DailyBar(day, 100, 100 + spread, 100 - spread, 100))
+        day -= timedelta(days=1)
+    return bars[::-1]
 
 
 class FakeStorage:
@@ -37,14 +50,14 @@ class FakeStorage:
 
 
 class XauSessionJobsTest(unittest.TestCase):
-    def scan(self, storage, candles, now):
+    def scan(self, storage, candles, now, bars=None):
         with (
             patch("src.jobs.settings", FAKE_SETTINGS),
             patch("src.jobs.fetch_xau_candles", return_value=candles),
             patch("src.jobs.send_telegram_message") as telegram,
             patch("src.jobs.BitgetClient") as bitget,
         ):
-            created = scan_xau_session(storage, now=now)
+            created = scan_xau_session(storage, now=now, bars=bars if bars is not None else [])
         bitget.assert_not_called()  # paper mode must never touch the exchange
         return created, telegram
 
@@ -68,6 +81,26 @@ class XauSessionJobsTest(unittest.TestCase):
         self.assertTrue(signal.telegram_sent)
         self.assertIn("PAPER", telegram.call_args.args[2])
         telegram_again.assert_not_called()
+
+    def test_setup_found_after_expiry_is_not_announced(self) -> None:
+        storage = FakeStorage()
+        created, telegram = self.scan(storage, BREAKOUT_DAY, at(MONDAY, 9))
+        self.assertEqual((created, storage.signals), ([], []))
+        telegram.assert_not_called()
+
+    def test_atr_tag_is_stored_and_shown(self) -> None:
+        for spread, label in ((1.0, "ĐẠT"), (0.5, "BIẾN ĐỘNG THẤP")):
+            storage = FakeStorage()
+            _, telegram = self.scan(storage, BREAKOUT_DAY, at(MONDAY, 7, 16), bars=daily_history(spread))
+            self.assertIn(f'"atr_pct": {2 * spread}', storage.signals[0].setup_json)
+            self.assertIn(label, telegram.call_args.args[2])
+            self.assertIn("0.01 lot", telegram.call_args.args[2])
+
+    def test_missing_daily_history_does_not_block_the_setup(self) -> None:
+        storage = FakeStorage()
+        created, telegram = self.scan(storage, BREAKOUT_DAY, at(MONDAY, 7, 16), bars=[])
+        self.assertEqual(created, [1])
+        self.assertIn("không có dữ liệu", telegram.call_args.args[2])
 
     def test_pending_trade_fills_then_closes_at_take_profit(self) -> None:
         storage = FakeStorage()

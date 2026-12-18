@@ -37,6 +37,26 @@ sent to Telegram, no order is ever sent to Bitget.
 - Daily summary: XAU paper trades get their own Telegram report and are excluded from the stored `daily_summaries`.
 
 Backtest reference (12/2025-12/2026, rr 1.0): 85 trades, winrate ~65%, +0.2R per trade after fees.
+On PAXGUSDT 12/2023-11/2026 the same rules only broke even in 2024-2025 (low-volatility years).
+
+- ATR tag: each setup stores the daily ATR14 as % of price (weekday bars before the signal day). Setups with
+  `atr_pct >= XAU_SESSION_MIN_ATR_PCT` (default 1.4) are tagged "ĐẠT", the others "BIẾN ĐỘNG THẤP" (tracked
+  only). All setups are still recorded; the daily report splits the two groups. On 2024-2025 the filter turned
+  -0.04R into +0.08R per trade (weak evidence, t ~ 1).
+- A setup found after its limit order expired (late scan) is not announced.
+
+## XAU D1 Trend (paper mode)
+
+Enabled with `XAU_TREND_ENABLED=true`. Meant to offset the London setup: it earns in sustained trends, when
+intraday breakouts fail. Paper only, same Bitget feed (4H candles aggregated into UTC weekday daily bars).
+
+- Entry: daily close above the high (LONG) / below the low (SHORT) of the previous `XAU_TREND_LOOKBACK` bars (20).
+- Initial stop: `XAU_TREND_ATR_MULT` x ATR14 (2.0). The stop trails each close and only moves in the trade's favour.
+- No take profit, one position at a time, `pnl_r` net of taker fees on both sides. Telegram on entry, stop moves, exit.
+- Trailing state lives in `setup_json` (`stop_loss`, `last_day`), no schema change.
+
+Backtest reference (PAXGUSDT 12/2023-11/2026, 20 bars, 2x ATR, CFD cost): 23 trades, +0.95R per trade, profitable each year,
+but helped by gold's bull market (longs +10.5R, shorts -2.5R). Overnight swap is not modelled.
 
 ## Automated Jobs
 
