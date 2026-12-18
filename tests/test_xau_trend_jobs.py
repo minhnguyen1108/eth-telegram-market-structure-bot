@@ -20,6 +20,10 @@ FAKE_SETTINGS = SimpleNamespace(
     xau_trend_atr_mult=2.0,
     telegram_bot_token="token",
     telegram_chat_id="chat",
+    xau_live_enabled=False,
+    bitget_api_key="",
+    bitget_api_secret="",
+    bitget_api_passphrase="",
     ai_trade_analysis_enabled=False,
     openai_api_key="",
 )

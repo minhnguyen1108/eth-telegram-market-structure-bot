@@ -36,6 +36,8 @@ class TradeSignal(Base):
     bitget_client_oid: Mapped[str | None] = mapped_column(String(120), nullable=True)
     bitget_order_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
     bitget_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Live execution state of a paper XAU signal (size, order and TP/SL plan ids) as JSON.
+    bitget_live_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=local_now_naive)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=local_now_naive, onupdate=local_now_naive)
 

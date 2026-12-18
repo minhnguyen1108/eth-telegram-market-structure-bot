@@ -26,12 +26,14 @@ from src.xau_trend_strategy import TIMEFRAME as XAU_TREND_TIMEFRAME
 from src.xau_trend_strategy import DailyBar, TrendParams, TrendPosition, atr_pct_before, daily_bars
 from src.xau_trend_strategy import advance as advance_trend
 from src.xau_trend_strategy import find_entry as find_trend_entry
+from src.xau_live import ACTIVE_LIVE_STATUSES, LiveConfig, LiveTimes, open_leg, sync_leg
 
 logger = logging.getLogger(__name__)
 SIDE_LABELS = {"LONG": "MUA", "SHORT": "BÁN"}
 # Paper strategies are evaluated on Bitget data and reported apart from the live bot.
 PAPER_STRATEGIES = {XAU_STRATEGY_VERSION, XAU_TREND_VERSION}
 MAX_TREND_SIGNAL_AGE = timedelta(days=4)  # covers a weekend; older last bars mean the feed is stale
+MAX_LIVE_TREND_DELAY = timedelta(hours=24)  # a real market entry long after the daily close is a different trade
 
 
 def init_storage():
@@ -207,6 +209,74 @@ def format_atr_tag(atr_pct: float | None) -> str:
     return f"Lọc ATR: {atr_pct:.2f}% < {threshold:.2f}% -> BIẾN ĐỘNG THẤP, chỉ theo dõi"
 
 
+def live_credentials_configured() -> bool:
+    return bool(settings.bitget_api_key and settings.bitget_api_secret and settings.bitget_api_passphrase)
+
+
+def xau_live_client() -> BitgetClient:
+    return BitgetClient(
+        api_key=settings.bitget_api_key,
+        api_secret=settings.bitget_api_secret,
+        passphrase=settings.bitget_api_passphrase,
+        base_url=settings.bitget_base_url,
+    )
+
+
+def xau_live_config() -> LiveConfig:
+    return LiveConfig(
+        symbol=settings.bitget_symbol(settings.xau_session_symbol),
+        product_type=settings.bitget_product_type,
+        margin_mode=settings.bitget_margin_mode,
+        margin_coin=settings.bitget_margin_coin,
+        risk_pct=settings.xau_live_risk_pct,
+        max_size=settings.xau_live_max_size,
+    )
+
+
+def xau_live_times(trade: TradeSignal) -> LiveTimes:
+    if trade.strategy_version == XAU_TREND_VERSION:
+        return LiveTimes(follow_paper_close=True)
+    setup = XauSetup.from_json(trade.setup_json)
+    return LiveTimes(expires_at=setup.expires_at, exit_at=setup.exit_at)
+
+
+def start_xau_live(signal: TradeSignal, *, limit_price: float | None, risk_per_oz: float, now: datetime) -> str | None:
+    """Mirror a new paper signal with a real order when live trading is on; returns a note for the alert."""
+    if not settings.xau_live_enabled:
+        return None
+    if not live_credentials_configured():
+        return "LIVE: thiếu BITGET_API_KEY / SECRET / PASSPHRASE, không vào lệnh thật."
+    return open_leg(
+        xau_live_client(),
+        xau_live_config(),
+        signal,
+        limit_price=limit_price,
+        risk_per_oz=risk_per_oz,
+        now=now,
+        times=xau_live_times(signal),
+    )
+
+
+def sync_xau_live(storage, now: datetime | None = None) -> None:
+    """Advance every live XAU leg (fills, SL/TP, time exit, trailing stop) and alert on changes.
+
+    Runs whenever credentials exist, even with XAU_LIVE_ENABLED off, so legs opened before a
+    switch-off still get their time exit and stop updates.
+    """
+    if not live_credentials_configured():
+        return
+    trades = storage.list_live_trades(ACTIVE_LIVE_STATUSES)
+    if not trades:
+        return
+    now = now or datetime.now(UTC)
+    client, config = xau_live_client(), xau_live_config()
+    for trade in trades:
+        message = sync_leg(client, config, trade, now=now, times=xau_live_times(trade))
+        storage.update_trade_signal(trade)
+        if message:
+            send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, message)
+
+
 def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
     return (
         f"[{signal.symbol}] PAPER - Lệnh chờ {SIDE_LABELS.get(signal.side, signal.side)} (London breakout-retest)\n"
@@ -224,7 +294,7 @@ def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
 
 
 def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] | None = None) -> list[int]:
-    """Paper mode only: records and announces the setup, never sends orders to Bitget."""
+    """Records and announces the setup; with XAU_LIVE_ENABLED a real limit order mirrors it (ATR filter passed)."""
     now = now or datetime.now(UTC)
     setup = find_setup(fetch_xau_candles(limit=200), now, xau_params())
     if setup is None:
@@ -261,7 +331,17 @@ def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] 
             bitget_order_status="PAPER",
         )
     )
-    send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, format_xau_pending_message(signal, setup))
+    message = format_xau_pending_message(signal, setup)
+    if atr_pct is not None and atr_pct >= settings.xau_session_min_atr_pct:
+        live_note = start_xau_live(
+            signal, limit_price=setup.entry_price, risk_per_oz=abs(setup.entry_price - setup.stop_loss), now=now
+        )
+    else:
+        # Low-volatility days lost money in every backtest year: tracked on paper only.
+        live_note = "LIVE: bỏ qua, biến động thấp." if settings.xau_live_enabled else None
+    if live_note:
+        message += "\n" + live_note
+    send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, message)
     signal.telegram_sent = True
     storage.update_trade_signal(signal)
     return [signal.id]
@@ -290,7 +370,7 @@ def format_xau_trend_entry_message(signal: TradeSignal, position: TrendPosition)
 
 
 def scan_xau_trend(storage, now: datetime | None = None, bars: list[DailyBar] | None = None) -> list[int]:
-    """Paper mode only: one D1 trend position at a time, entered at the last daily close."""
+    """One D1 trend position at a time, entered at the last daily close; mirrored live when enabled."""
     now = now or datetime.now(UTC)
     if any(trade.strategy_version == XAU_TREND_VERSION for trade in storage.list_open_trades()):
         return []
@@ -326,9 +406,15 @@ def scan_xau_trend(storage, now: datetime | None = None, bars: list[DailyBar] | 
             bitget_order_status="PAPER",
         )
     )
-    send_telegram_message(
-        settings.telegram_bot_token, settings.telegram_chat_id, format_xau_trend_entry_message(signal, position)
-    )
+    message = format_xau_trend_entry_message(signal, position)
+    signal_close = datetime(position.signal_day.year, position.signal_day.month, position.signal_day.day, tzinfo=UTC)
+    if now - (signal_close + timedelta(days=1)) > MAX_LIVE_TREND_DELAY:
+        live_note = "LIVE: bỏ qua, tín hiệu đã quá 24 giờ sau giá đóng ngày." if settings.xau_live_enabled else None
+    else:
+        live_note = start_xau_live(signal, limit_price=None, risk_per_oz=position.initial_risk, now=now)
+    if live_note:
+        message += "\n" + live_note
+    send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, message)
     signal.telegram_sent = True
     storage.update_trade_signal(signal)
     return [signal.id]
@@ -399,6 +485,7 @@ def run_signal_scan() -> str:
             created_signals.extend(scan_xau_session(storage, bars=bars))
         if settings.xau_trend_enabled:
             created_signals.extend(scan_xau_trend(storage, bars=bars))
+    sync_xau_live(storage)  # second check per 15 min: a fresh fill gets its SL/TP sooner
 
     if not created_signals:
         return "No trade setup found."
@@ -792,6 +879,7 @@ def run_trade_evaluation() -> str:
     candles_by_timeframe: dict[tuple[str, str], list[Candle]] = {}
     recently_closed: list[TradeSignal] = evaluate_xau_trades(storage, xau_trades)
     recently_closed += evaluate_xau_trend_trades(storage, trend_trades)
+    sync_xau_live(storage)  # after the paper trend moved its stop, so the exchange stop follows
     for trade in open_trades:
         candle_key = (trade.symbol, trade.timeframe)
         if candle_key not in candles_by_timeframe:

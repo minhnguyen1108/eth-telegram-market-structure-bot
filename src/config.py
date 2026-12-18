@@ -56,6 +56,10 @@ class Settings:
     xau_trend_enabled: bool = os.getenv("XAU_TREND_ENABLED", "false").lower() == "true"
     xau_trend_lookback: int = int(os.getenv("XAU_TREND_LOOKBACK", "20"))
     xau_trend_atr_mult: float = float(os.getenv("XAU_TREND_ATR_MULT", "2.0"))
+    # Real orders on Bitget for new XAU signals. Off by default; open live trades keep syncing either way.
+    xau_live_enabled: bool = os.getenv("XAU_LIVE_ENABLED", "false").lower() == "true"
+    xau_live_risk_pct: float = float(os.getenv("XAU_LIVE_RISK_PCT", "0.5"))  # % of account equity per trade
+    xau_live_max_size: float = float(os.getenv("XAU_LIVE_MAX_SIZE", "1.0"))  # hard cap per order, in oz
     send_scan_status_when_no_signal: bool = os.getenv("SEND_SCAN_STATUS_WHEN_NO_SIGNAL", "false").lower() == "true"
 
     @property

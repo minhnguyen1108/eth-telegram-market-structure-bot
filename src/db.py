@@ -31,7 +31,7 @@ def ensure_schema_updates() -> None:
     with engine.begin() as connection:
         dialect = connection.dialect.name
         connection.execute(text("CREATE TABLE IF NOT EXISTS app_metadata (key TEXT PRIMARY KEY, value TEXT)"))
-        schema_key = "schema_updates_v4"
+        schema_key = "schema_updates_v5"
         schema_updated = connection.execute(
             text("SELECT value FROM app_metadata WHERE key = :key"),
             {"key": schema_key},
@@ -52,6 +52,7 @@ def ensure_schema_updates() -> None:
             "bitget_client_oid": "VARCHAR(120)",
             "bitget_order_status": "VARCHAR(30)",
             "bitget_error": "TEXT",
+            "bitget_live_json": "TEXT",
         }
         if dialect == "sqlite":
             columns = {row[1] for row in connection.execute(text("PRAGMA table_info(strategy_insights)"))}
