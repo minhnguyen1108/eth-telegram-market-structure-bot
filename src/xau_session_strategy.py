@@ -47,6 +47,7 @@ class XauSetup:
     signal_close_time: datetime  # UTC, close of the breakout candle
     expires_at: datetime         # UTC, limit order no longer valid after this
     exit_at: datetime            # UTC, forced exit time
+    atr_pct: float | None = None  # daily ATR14 as % of price before the signal day (volatility tag)
 
     def to_json(self) -> str:
         payload = asdict(self)
@@ -68,6 +69,7 @@ class XauSetup:
             signal_close_time=datetime.fromisoformat(payload["signal_close_time"]),
             expires_at=datetime.fromisoformat(payload["expires_at"]),
             exit_at=datetime.fromisoformat(payload["exit_at"]),
+            atr_pct=payload.get("atr_pct"),
         )
 
 

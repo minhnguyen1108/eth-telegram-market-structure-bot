@@ -51,6 +51,11 @@ class Settings:
     xau_session_enabled: bool = os.getenv("XAU_SESSION_ENABLED", "false").lower() == "true"
     xau_session_symbol: str = os.getenv("XAU_SESSION_SYMBOL", "XAUUSDT").upper()
     xau_session_rr: float = float(os.getenv("XAU_SESSION_RR", "1.0"))
+    # London setups below this daily ATR% are tagged "low volatility" (tracked, not traded).
+    xau_session_min_atr_pct: float = float(os.getenv("XAU_SESSION_MIN_ATR_PCT", "1.4"))
+    xau_trend_enabled: bool = os.getenv("XAU_TREND_ENABLED", "false").lower() == "true"
+    xau_trend_lookback: int = int(os.getenv("XAU_TREND_LOOKBACK", "20"))
+    xau_trend_atr_mult: float = float(os.getenv("XAU_TREND_ATR_MULT", "2.0"))
     send_scan_status_when_no_signal: bool = os.getenv("SEND_SCAN_STATUS_WHEN_NO_SIGNAL", "false").lower() == "true"
 
     @property

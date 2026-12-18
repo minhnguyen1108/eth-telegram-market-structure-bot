@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+import requests
 
 from src.ai_trade_analyzer import analyze_trade_with_ai, format_ai_trade_review_message
 from src.bitget_client import BitgetClient, fetch_bitget_candles
@@ -17,9 +21,17 @@ from src.time_utils import utc_to_local_naive
 from src.xau_session_strategy import STRATEGY_VERSION as XAU_STRATEGY_VERSION
 from src.xau_session_strategy import TIMEFRAME as XAU_TIMEFRAME
 from src.xau_session_strategy import XauSessionParams, XauSetup, find_setup, replay_setup
+from src.xau_trend_strategy import STRATEGY_VERSION as XAU_TREND_VERSION
+from src.xau_trend_strategy import TIMEFRAME as XAU_TREND_TIMEFRAME
+from src.xau_trend_strategy import DailyBar, TrendParams, TrendPosition, atr_pct_before, daily_bars
+from src.xau_trend_strategy import advance as advance_trend
+from src.xau_trend_strategy import find_entry as find_trend_entry
 
 logger = logging.getLogger(__name__)
 SIDE_LABELS = {"LONG": "MUA", "SHORT": "BÁN"}
+# Paper strategies are evaluated on Bitget data and reported apart from the live bot.
+PAPER_STRATEGIES = {XAU_STRATEGY_VERSION, XAU_TREND_VERSION}
+MAX_TREND_SIGNAL_AGE = timedelta(days=4)  # covers a weekend; older last bars mean the feed is stale
 
 
 def init_storage():
@@ -165,6 +177,36 @@ def fetch_xau_candles(limit: int) -> list[Candle]:
     )
 
 
+def fetch_xau_daily_bars() -> list[DailyBar]:
+    # 4H candles align with UTC days; the public endpoint returns roughly the last 90 days.
+    candles = fetch_bitget_candles(
+        settings.bitget_symbol(settings.xau_session_symbol),
+        "4H",
+        limit=1000,
+        base_url=settings.bitget_base_url,
+        product_type=settings.bitget_product_type,
+    )
+    return daily_bars(candles)
+
+
+def load_xau_daily_bars() -> list[DailyBar]:
+    """Daily bars, or [] when Bitget is unavailable, so one failed request never blocks the other jobs."""
+    try:
+        return fetch_xau_daily_bars()
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        logger.warning("XAU daily bars unavailable: %s", exc)
+        return []
+
+
+def format_atr_tag(atr_pct: float | None) -> str:
+    threshold = settings.xau_session_min_atr_pct
+    if atr_pct is None:
+        return "Lọc ATR: không có dữ liệu"
+    if atr_pct >= threshold:
+        return f"Lọc ATR: {atr_pct:.2f}% >= {threshold:.2f}% -> ĐẠT"
+    return f"Lọc ATR: {atr_pct:.2f}% < {threshold:.2f}% -> BIẾN ĐỘNG THẤP, chỉ theo dõi"
+
+
 def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
     return (
         f"[{signal.symbol}] PAPER - Lệnh chờ {SIDE_LABELS.get(signal.side, signal.side)} (London breakout-retest)\n"
@@ -173,16 +215,23 @@ def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
         f"SL: {signal.stop_loss:.2f}\n"
         f"TP: {signal.take_profit:.2f}\n"
         f"RR: {signal.risk_reward:.2f}\n"
+        f"Rủi ro mỗi 0.01 lot (1 oz): ${abs(signal.entry_price - signal.stop_loss):.2f}\n"
+        f"{format_atr_tag(setup.atr_pct)}\n"
         f"Hiệu lực đến: {utc_to_local_naive(setup.expires_at):%H:%M} | "
         f"Đóng bắt buộc: {utc_to_local_naive(setup.exit_at):%H:%M}\n"
         f"Lý do: {signal.reason}"
     )
 
 
-def scan_xau_session(storage, now: datetime | None = None) -> list[int]:
+def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] | None = None) -> list[int]:
     """Paper mode only: records and announces the setup, never sends orders to Bitget."""
-    setup = find_setup(fetch_xau_candles(limit=200), now or datetime.now(UTC), xau_params())
+    now = now or datetime.now(UTC)
+    setup = find_setup(fetch_xau_candles(limit=200), now, xau_params())
     if setup is None:
+        return []
+    if now >= setup.expires_at:
+        # A late scan (missed cron) must not announce a limit order that can no longer be placed.
+        logger.warning("XAU London setup found after its expiry (%s), not announced.", setup.expires_at)
         return []
     symbol = settings.xau_session_symbol
     trigger_time = utc_to_local_naive(setup.signal_close_time)
@@ -190,6 +239,9 @@ def scan_xau_session(storage, now: datetime | None = None) -> list[int]:
     if storage.latest_duplicate(symbol, setup.side, trigger_time, XAU_TIMEFRAME):
         return []
 
+    bars = load_xau_daily_bars() if bars is None else bars
+    atr_pct = atr_pct_before(bars, setup.signal_close_time.date())
+    setup = replace(setup, atr_pct=round(atr_pct, 3) if atr_pct is not None else None)
     signal = storage.create_trade_signal(
         TradeSignal(
             symbol=symbol,
@@ -210,6 +262,73 @@ def scan_xau_session(storage, now: datetime | None = None) -> list[int]:
         )
     )
     send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, format_xau_pending_message(signal, setup))
+    signal.telegram_sent = True
+    storage.update_trade_signal(signal)
+    return [signal.id]
+
+
+def xau_trend_params() -> TrendParams:
+    return TrendParams(lookback=settings.xau_trend_lookback, atr_mult=settings.xau_trend_atr_mult)
+
+
+def end_of_utc_day(day: date) -> datetime:
+    """Local naive time of the daily close (00:00 UTC of the next day)."""
+    return utc_to_local_naive(datetime(day.year, day.month, day.day, tzinfo=UTC) + timedelta(days=1))
+
+
+def format_xau_trend_entry_message(signal: TradeSignal, position: TrendPosition) -> str:
+    params = xau_trend_params()
+    return (
+        f"[{signal.symbol}] PAPER - Xu hướng D1: {SIDE_LABELS.get(signal.side, signal.side)} "
+        f"tại giá đóng ngày {position.signal_day:%d/%m}\n"
+        f"Entry: {signal.entry_price:.2f}\n"
+        f"SL ban đầu: {signal.stop_loss:.2f} ({params.atr_mult:g} x ATR{params.atr_period} = {position.initial_risk:.2f})\n"
+        f"Không đặt TP: SL dời theo giá đóng ngày -/+ {params.atr_mult:g} x ATR\n"
+        f"Rủi ro mỗi 0.01 lot (1 oz): ${position.initial_risk:.2f}\n"
+        f"Lý do: {signal.reason}"
+    )
+
+
+def scan_xau_trend(storage, now: datetime | None = None, bars: list[DailyBar] | None = None) -> list[int]:
+    """Paper mode only: one D1 trend position at a time, entered at the last daily close."""
+    now = now or datetime.now(UTC)
+    if any(trade.strategy_version == XAU_TREND_VERSION for trade in storage.list_open_trades()):
+        return []
+    bars = load_xau_daily_bars() if bars is None else bars
+    params = xau_trend_params()
+    position = find_trend_entry(bars, params)
+    if position is None:
+        return []
+    if now.date() - position.signal_day > MAX_TREND_SIGNAL_AGE:
+        logger.warning("XAU trend: last daily bar %s is stale, entry skipped.", position.signal_day)
+        return []
+    symbol = settings.xau_session_symbol
+    signal_time = end_of_utc_day(position.signal_day)
+    if storage.latest_duplicate(symbol, position.side, signal_time, XAU_TREND_TIMEFRAME):
+        return []
+
+    signal = storage.create_trade_signal(
+        TradeSignal(
+            symbol=symbol,
+            timeframe=XAU_TREND_TIMEFRAME,
+            side=position.side,
+            status="OPEN",
+            bias="trend",
+            strategy_version=XAU_TREND_VERSION,
+            signal_time=signal_time,
+            entry_price=position.entry_price,
+            stop_loss=position.stop_loss,
+            take_profit=0.0,  # no take profit: exits only on the trailing stop
+            risk_reward=0.0,
+            signal_score=0,
+            reason=f"Giá đóng D1 vượt {'đỉnh' if position.side == 'LONG' else 'đáy'} {params.lookback} phiên trước.",
+            setup_json=position.to_json(),
+            bitget_order_status="PAPER",
+        )
+    )
+    send_telegram_message(
+        settings.telegram_bot_token, settings.telegram_chat_id, format_xau_trend_entry_message(signal, position)
+    )
     signal.telegram_sent = True
     storage.update_trade_signal(signal)
     return [signal.id]
@@ -274,8 +393,12 @@ def run_signal_scan() -> str:
             storage.update_trade_signal(signal)
             created_signals.append(signal.id)
 
-    if settings.xau_session_enabled:
-        created_signals.extend(scan_xau_session(storage))
+    if settings.xau_session_enabled or settings.xau_trend_enabled:
+        bars = load_xau_daily_bars()  # one request shared by the ATR tag and the trend scan
+        if settings.xau_session_enabled:
+            created_signals.extend(scan_xau_session(storage, bars=bars))
+        if settings.xau_trend_enabled:
+            created_signals.extend(scan_xau_trend(storage, bars=bars))
 
     if not created_signals:
         return "No trade setup found."
@@ -315,6 +438,8 @@ def build_recommendation(closed_trades: list[TradeSignal], winrate: float) -> st
 
     if normalize_strategy_version(closed_trades[0].strategy_version) == XAU_STRATEGY_VERSION:
         return "Paper mode: tiếp tục thu thập dữ liệu. Mốc backtest: WR ~65%, +0.2R/lệnh sau phí."
+    if normalize_strategy_version(closed_trades[0].strategy_version) == XAU_TREND_VERSION:
+        return "Paper mode: ít lệnh (~5-8/năm), winrate ~50%, lợi nhuận đến từ vài lệnh chạy dài."
 
     score_threshold = strategy_min_score(closed_trades[0].strategy_version)
     by_side = Counter(trade.side for trade in closed_trades if trade.outcome == "LOSS")
@@ -392,7 +517,9 @@ def format_closed_trade_detail(trade: TradeSignal) -> str:
     strategy_version = normalize_strategy_version(trade.strategy_version)
     side_label = {"LONG": "MUA", "SHORT": "BÁN"}.get(trade.side, trade.side)
     outcome_label = {"WIN": "THẮNG", "LOSS": "THUA"}.get(trade.outcome or "", trade.outcome or "CHƯA RÕ")
-    if trade.close_price is not None and trade.close_price == trade.take_profit:
+    if strategy_version == XAU_TREND_VERSION:
+        close_reason = "Chạm trailing stop"
+    elif trade.close_price is not None and trade.close_price == trade.take_profit:
         close_reason = "Chạm TP"
     elif trade.close_price is not None and trade.close_price == trade.stop_loss:
         close_reason = "Chạm SL"
@@ -401,11 +528,16 @@ def format_closed_trade_detail(trade: TradeSignal) -> str:
     close_time = trade.close_time.strftime("%Y-%m-%d %H:%M") if trade.close_time else "Không rõ"
     close_price = trade.close_price if trade.close_price is not None else 0.0
     pnl_r = trade.pnl_r if trade.pnl_r is not None else 0.0
+    targets = (
+        f"SL cuối: {trade.stop_loss:.2f}"
+        if strategy_version == XAU_TREND_VERSION
+        else f"SL: {trade.stop_loss:.2f} | TP: {trade.take_profit:.2f}"
+    )
     return (
         f"#{trade.id} {strategy_version} {trade.timeframe} {side_label}: {outcome_label} ({close_reason})\n"
         f"Thời gian đóng: {close_time}\n"
         f"Entry: {trade.entry_price:.2f} | Giá đóng: {close_price:.2f} | PnL: {pnl_r:+.2f}R\n"
-        f"SL: {trade.stop_loss:.2f} | TP: {trade.take_profit:.2f}"
+        f"{targets}"
     )
 
 
@@ -609,15 +741,57 @@ def evaluate_xau_trades(storage, trades: list[TradeSignal]) -> list[TradeSignal]
     return closed_now
 
 
+def evaluate_xau_trend_trades(storage, trades: list[TradeSignal]) -> list[TradeSignal]:
+    """Advance OPEN D1 trend paper trades bar by bar; return the ones closed in this run."""
+    if not trades:
+        return []
+    bars = load_xau_daily_bars()
+    if not bars:
+        return []
+    params = xau_trend_params()
+    closed_now: list[TradeSignal] = []
+    for trade in trades:
+        position = TrendPosition.from_json(trade.setup_json)
+        if bars[0].day > position.last_day:
+            # Bars after last_day may be missing: never trail or close on an incomplete history.
+            logger.warning("XAU trend trade #%s: daily history starts after %s, skipped.", trade.id, position.last_day)
+            continue
+        update = advance_trend(position, bars, params)
+        if update.position == position:
+            continue
+        previous_stop = trade.stop_loss
+        trade.stop_loss = update.position.stop_loss
+        trade.setup_json = update.position.to_json()
+        if update.closed:
+            trade.status = "CLOSED"
+            trade.outcome = "WIN" if update.pnl_r > 0 else "LOSS"
+            trade.close_price = update.close_price
+            trade.close_time = end_of_utc_day(update.close_day)
+            trade.pnl_r = update.pnl_r
+            storage.update_trade_signal(trade)
+            closed_now.append(trade)
+            continue
+        storage.update_trade_signal(trade)
+        if trade.stop_loss != previous_stop:
+            message = (
+                f"[{trade.symbol}] PAPER #{trade.id} Xu hướng D1 {SIDE_LABELS.get(trade.side, trade.side)}: "
+                f"dời SL {previous_stop:.2f} -> {trade.stop_loss:.2f}"
+            )
+            send_telegram_message(settings.telegram_bot_token, settings.telegram_chat_id, message)
+    return closed_now
+
+
 def run_trade_evaluation() -> str:
     storage = init_storage()
     all_open_trades = storage.list_open_trades()
     xau_trades = [trade for trade in all_open_trades if trade.strategy_version == XAU_STRATEGY_VERSION]
     if settings.xau_session_enabled:
         xau_trades += [trade for trade in storage.list_pending_trades() if trade.strategy_version == XAU_STRATEGY_VERSION]
-    open_trades = [trade for trade in all_open_trades if trade.strategy_version != XAU_STRATEGY_VERSION]
+    trend_trades = [trade for trade in all_open_trades if trade.strategy_version == XAU_TREND_VERSION]
+    open_trades = [trade for trade in all_open_trades if trade.strategy_version not in PAPER_STRATEGIES]
     candles_by_timeframe: dict[tuple[str, str], list[Candle]] = {}
     recently_closed: list[TradeSignal] = evaluate_xau_trades(storage, xau_trades)
+    recently_closed += evaluate_xau_trend_trades(storage, trend_trades)
     for trade in open_trades:
         candle_key = (trade.symbol, trade.timeframe)
         if candle_key not in candles_by_timeframe:
@@ -720,6 +894,31 @@ def format_daily_report(title: str, stats: tuple[int, int, int, float, float]) -
     )
 
 
+def london_atr_pct(trade: TradeSignal) -> float | None:
+    """ATR tag stored with the setup; None for older trades recorded before the tag existed."""
+    try:
+        value = json.loads(trade.setup_json or "{}").get("atr_pct")
+    except (json.JSONDecodeError, AttributeError) as exc:
+        logger.warning("XAU trade #%s: unreadable setup_json (%s).", trade.id, exc)
+        return None
+    return float(value) if value is not None else None
+
+
+def format_xau_daily_report(target_date: date, london_trades: list[TradeSignal], trend_trades: list[TradeSignal]) -> str:
+    threshold = settings.xau_session_min_atr_pct
+    passed = [t for t in london_trades if (london_atr_pct(t) or 0.0) >= threshold]
+    low_vol = [t for t in london_trades if london_atr_pct(t) is not None and london_atr_pct(t) < threshold]
+    lines = [
+        format_daily_report(f"Báo cáo ngày {target_date} - XAU London (PAPER, R đã trừ phí)", daily_stats(london_trades)),
+        f"- Đạt lọc ATR >= {threshold:.2f}%: {len(passed)} lệnh, {daily_stats(passed)[4]:+.2f}R",
+        f"- Biến động thấp (chỉ theo dõi): {len(low_vol)} lệnh, {daily_stats(low_vol)[4]:+.2f}R",
+    ]
+    if settings.xau_trend_enabled or trend_trades:
+        lines.append("")
+        lines.append(format_daily_report("XAU Xu hướng D1 (PAPER, R đã trừ phí)", daily_stats(trend_trades)))
+    return "\n".join(lines)
+
+
 def run_daily_summary() -> str:
     storage = init_storage()
     tz = ZoneInfo(settings.timezone)
@@ -730,8 +929,9 @@ def run_daily_summary() -> str:
 
     trades = storage.list_closed_trades_between(start_local, end_local)
     # XAU paper trades get their own report so they never mix with the live bot's stats.
-    xau_trades = [trade for trade in trades if trade.strategy_version == XAU_STRATEGY_VERSION]
-    main_trades = [trade for trade in trades if trade.strategy_version != XAU_STRATEGY_VERSION]
+    london_trades = [trade for trade in trades if trade.strategy_version == XAU_STRATEGY_VERSION]
+    trend_trades = [trade for trade in trades if trade.strategy_version == XAU_TREND_VERSION]
+    main_trades = [trade for trade in trades if trade.strategy_version not in PAPER_STRATEGIES]
 
     main_stats = daily_stats(main_trades)
     total, wins, losses, winrate, total_r = main_stats
@@ -757,10 +957,10 @@ def run_daily_summary() -> str:
         format_daily_report(f"Báo cáo ngày {target_date}", main_stats),
     )
 
-    if settings.xau_session_enabled or xau_trades:
+    if settings.xau_session_enabled or settings.xau_trend_enabled or london_trades or trend_trades:
         send_telegram_message(
             settings.telegram_bot_token,
             settings.telegram_chat_id,
-            format_daily_report(f"Báo cáo ngày {target_date} - XAU London (PAPER, R đã trừ phí)", daily_stats(xau_trades)),
+            format_xau_daily_report(target_date, london_trades, trend_trades),
         )
     return f"Daily summary updated for {target_date}."

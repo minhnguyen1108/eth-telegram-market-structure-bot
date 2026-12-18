@@ -29,4 +29,8 @@ jobs:
           WINRATE_ALERT_THRESHOLD: "45"
           TIMEZONE: Asia/Bangkok
           XAU_SESSION_ENABLED: ${{ vars.XAU_SESSION_ENABLED || 'false' }}
+          XAU_SESSION_MIN_ATR_PCT: ${{ vars.XAU_SESSION_MIN_ATR_PCT || '1.4' }}
+          XAU_TREND_ENABLED: ${{ vars.XAU_TREND_ENABLED || 'false' }}
+          XAU_TREND_LOOKBACK: ${{ vars.XAU_TREND_LOOKBACK || '20' }}
+          XAU_TREND_ATR_MULT: ${{ vars.XAU_TREND_ATR_MULT || '2.0' }}
         run: python -m src.main daily-summary
