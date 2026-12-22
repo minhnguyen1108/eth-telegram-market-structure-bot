@@ -99,11 +99,22 @@ class XauSessionJobsTest(unittest.TestCase):
             self.assertIn(label, telegram.call_args.args[2])
             self.assertIn("0.01 lot", telegram.call_args.args[2])
 
+    def test_stop_uses_daily_atr_while_target_stays_on_the_range(self) -> None:
+        # Asian range 100-110, daily ATR 2 -> stop 0.6 x 2 below the 110 edge, target one range above it.
+        storage = FakeStorage()
+        _, telegram = self.scan(storage, BREAKOUT_DAY, at(MONDAY, 7, 16), bars=daily_history(1.0))
+        signal = storage.signals[0]
+        self.assertEqual((signal.entry_price, signal.stop_loss, signal.take_profit), (110, 108.8, 120))
+        self.assertEqual(signal.risk_reward, 8.33)
+        self.assertIn('"stop_loss": 108.8', signal.setup_json)  # the evaluator replays from setup_json
+        self.assertIn("SL: 108.80 (0.6 x ATR ngày)", telegram.call_args.args[2])
+
     def test_missing_daily_history_does_not_block_the_setup(self) -> None:
         storage = FakeStorage()
         created, telegram = self.scan(storage, BREAKOUT_DAY, at(MONDAY, 7, 16), bars=[])
         self.assertEqual(created, [1])
         self.assertIn("không có dữ liệu", telegram.call_args.args[2])
+        self.assertEqual(storage.signals[0].stop_loss, 100)  # paper falls back to the opposite edge
 
     def test_pending_trade_fills_then_closes_at_take_profit(self) -> None:
         storage = FakeStorage()
@@ -148,6 +159,7 @@ class XauSessionJobsTest(unittest.TestCase):
             self.assertEqual(start_live.called, expect_live)
             if expect_live:
                 self.assertEqual(start_live.call_args.kwargs["limit_price"], 110)
+                self.assertAlmostEqual(start_live.call_args.kwargs["risk_per_oz"], 1.2)
                 self.assertIn("LIVE: Limit", telegram.call_args.args[2])
             else:
                 self.assertIn("LIVE: bỏ qua, biến động thấp", telegram.call_args.args[2])

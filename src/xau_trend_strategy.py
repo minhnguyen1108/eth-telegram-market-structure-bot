@@ -68,13 +68,13 @@ def average_true_range(bars: list[DailyBar], index: int, period: int) -> float |
     return statistics.mean(ranges)
 
 
-def atr_pct_before(bars: list[DailyBar], day: date, period: int = 14) -> float | None:
-    """ATR as % of the last close, using only bars strictly before `day`."""
+def atr_before(bars: list[DailyBar], day: date, period: int = 14) -> tuple[float, float] | None:
+    """(ATR in price units, ATR as % of the last close), using only bars strictly before `day`."""
     index = next((i for i, bar in enumerate(bars) if bar.day >= day), len(bars))
     atr = average_true_range(bars, index, period)
     if atr is None:
         return None
-    return 100 * atr / bars[index - 1].close
+    return atr, 100 * atr / bars[index - 1].close
 
 
 @dataclass(frozen=True)

@@ -31,13 +31,24 @@ sent to Telegram, no order is ever sent to Bitget.
 - Asian range: high/low of candles opened 00:00-07:00 UTC.
 - Signal: the first 15m candle opened 07:00-10:00 UTC that closes outside the range.
 - Entry: limit at the broken edge, valid for 6 candles; cancelled if price does not retest.
-- SL: opposite edge of the range. TP: `XAU_SESSION_RR` x risk (default 1.0). Forced exit at 20:00 UTC.
+- SL: 0.6 x daily ATR14 from the entry. TP: `XAU_SESSION_RR` x Asian range height (default 1.0), so the real
+  reward/risk varies per trade. Forced exit at 20:00 UTC. Without daily history the paper SL falls back to the
+  opposite range edge and no live order is placed.
 - One setup per UTC day, none on Saturday/Sunday. `pnl_r` is stored net of Bitget fees (maker in, taker out).
 - Trade lifecycle: `PENDING` -> `OPEN` -> `CLOSED`, or `PENDING` -> `CANCELLED`. Only `CLOSED` trades count in winrate.
 - Daily summary: XAU paper trades get their own Telegram report and are excluded from the stored `daily_summaries`.
 
-Backtest reference (12/2025-12/2026, rr 1.0): 85 trades, winrate ~65%, +0.2R per trade after fees.
-On PAXGUSDT 12/2023-11/2026 the same rules only broke even in 2024-2025 (low-volatility years).
+Backtest reference (ATR filter on, Bitget fees, 2 oz per trade):
+
+| Data | Stop | Trades | Winrate | Total | Max drawdown | Worst trade |
+|---|---|---|---|---|---|---|
+| PAXG 12/2023-11/2026 | opposite edge (old) | 212 | 57% | +$1,238 | $668 | -$581 |
+| PAXG 12/2023-11/2026 | 0.6 x ATR | 212 | 61% | +$1,907 | $669 | -$360 |
+| Bitget 12/2025-12/2026 | opposite edge (old) | 86 | 65% | +$1,815 | $720 | -$617 |
+| Bitget 12/2025-12/2026 | 0.6 x ATR | 86 | 67% | +$2,649 | $245 | -$202 |
+
+The ATR stop was picked among ~60 variants on overlapping data; 0.5-0.8 x ATR all beat the old stop, but the
+improvement is not statistically certain.
 
 - ATR tag: each setup stores the daily ATR14 as % of price (weekday bars before the signal day). Setups with
   `atr_pct >= XAU_SESSION_MIN_ATR_PCT` (default 1.4) are tagged "ĐẠT", the others "BIẾN ĐỘNG THẤP" (tracked
