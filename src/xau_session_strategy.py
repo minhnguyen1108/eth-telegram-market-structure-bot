@@ -4,16 +4,18 @@ Rules (all times UTC, 15m candles):
 1. Asian range = high/low of candles opened 00:00-07:00.
 2. The first candle opened 07:00-10:00 that CLOSES outside the range arms a limit order at the broken edge.
 3. The limit order is valid for 6 candles after the signal candle; unfilled -> cancelled.
-4. SL = opposite edge of the range, TP = entry +/- rr * risk, any open trade is closed at 20:00.
+4. TP = entry +/- rr * range height. SL = 0.6 x daily ATR14 from the entry (`with_atr_stop`); the opposite range
+   edge is only the fallback when the daily history is missing. Any open trade is closed at 20:00.
 5. At most one setup per UTC day; no setups on Saturday/Sunday.
 
-Backtest on Bitget XAUUSDT 12/2025-12/2026 (rr=1.0, fees included): 85 trades, WR ~65%, +0.2R/trade.
+Backtest with this stop, ATR filter on, Bitget fees: XAUUSDT 12/2025-12/2026 86 trades, WR 67%, +0.22R/trade;
+PAXG 12/2023-11/2026 212 trades, WR 61%, +0.10R/trade.
 Every function here is pure so the live bot and the backtest share exactly the same rules.
 """
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from src.binance_client import Candle
@@ -25,7 +27,8 @@ TIMEFRAME = "15m"
 
 @dataclass(frozen=True)
 class XauSessionParams:
-    rr: float = 1.0
+    rr: float = 1.0                  # take profit distance in Asian-range heights
+    stop_atr_mult: float = 0.6       # stop distance in daily ATR14 (0.5-0.8 all backtest alike)
     range_start_hour: int = 0
     range_end_hour: int = 7
     window_end_hour: int = 10
@@ -131,6 +134,18 @@ def find_setup(candles: list[Candle], now: datetime, params: XauSessionParams) -
             exit_at=day_start + timedelta(hours=params.exit_hour),
         )
     return None
+
+
+def with_atr_stop(setup: XauSetup, atr: float, params: XauSessionParams) -> XauSetup:
+    """Move the stop to a volatility-based distance; entry and take profit stay on the Asian range.
+
+    The range height varies a lot from day to day: a range-sized stop is too tight on narrow days
+    and loses several times the usual amount on wide ones.
+    """
+    if atr <= 0:
+        raise ValueError(f"ATR must be positive, got {atr}")
+    direction = 1 if setup.side == "LONG" else -1
+    return replace(setup, stop_loss=round(setup.entry_price - direction * params.stop_atr_mult * atr, 2))
 
 
 def replay_setup(setup: XauSetup, candles: list[Candle], params: XauSessionParams) -> XauReplay:

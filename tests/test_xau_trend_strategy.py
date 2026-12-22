@@ -13,7 +13,7 @@ from src.xau_trend_strategy import (
     TrendParams,
     TrendPosition,
     advance,
-    atr_pct_before,
+    atr_before,
     average_true_range,
     daily_bars,
     find_entry,
@@ -64,8 +64,10 @@ class AtrTest(unittest.TestCase):
 
     def test_atr_pct_uses_previous_close(self) -> None:
         bars = flat_bars(6)
-        self.assertAlmostEqual(atr_pct_before(bars, bars[5].day, period=3), 2.0)
-        self.assertIsNone(atr_pct_before(bars, bars[2].day, period=3))
+        atr, atr_pct = atr_before(bars, bars[5].day, period=3)
+        self.assertAlmostEqual(atr, 2.0)
+        self.assertAlmostEqual(atr_pct, 2.0)
+        self.assertIsNone(atr_before(bars, bars[2].day, period=3))
 
 
 class FindEntryTest(unittest.TestCase):

@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.binance_client import Candle
-from src.xau_session_strategy import XauSessionParams, XauSetup, find_setup, replay_setup
+from src.xau_session_strategy import XauSessionParams, XauSetup, find_setup, replay_setup, with_atr_stop
 
 MONDAY = datetime(2026, 12, 14, tzinfo=UTC)
 STEP = timedelta(minutes=15)
@@ -66,6 +66,31 @@ class FindSetupTest(unittest.TestCase):
     def test_skips_day_with_missing_asian_candles(self) -> None:
         candles = asian_session()[:20] + [candle(at(MONDAY, 7), 105, 113, 105, 112)]
         self.assertIsNone(find_setup(candles, at(MONDAY, 8), PARAMS))
+
+
+class AtrStopTest(unittest.TestCase):
+    def test_stop_is_an_atr_distance_on_the_losing_side(self) -> None:
+        long_setup = find_setup(asian_session() + [candle(at(MONDAY, 7), 105, 113, 105, 112)], at(MONDAY, 7, 16), PARAMS)
+        short_setup = find_setup(asian_session() + [candle(at(MONDAY, 7), 105, 105, 97, 98)], at(MONDAY, 7, 16), PARAMS)
+        for setup, expected_stop, target in ((long_setup, 98, 120), (short_setup, 112, 90)):
+            with self.subTest(side=setup.side):
+                moved = with_atr_stop(setup, 20, PARAMS)
+                self.assertEqual((moved.stop_loss, moved.take_profit, moved.entry_price), (expected_stop, target, setup.entry_price))
+
+    def test_rejects_non_positive_atr(self) -> None:
+        setup = find_setup(asian_session() + [candle(at(MONDAY, 7), 105, 113, 105, 112)], at(MONDAY, 7, 16), PARAMS)
+        with self.assertRaises(ValueError):
+            with_atr_stop(setup, 0, PARAMS)
+
+    def test_replay_reports_r_of_the_moved_stop(self) -> None:
+        # Risk 12 (0.6 x 20), target 10 away: a win pays 10/12 R before fees.
+        setup = with_atr_stop(
+            find_setup(asian_session() + [candle(at(MONDAY, 7), 105, 113, 105, 112)], at(MONDAY, 7, 16), PARAMS), 20, PARAMS
+        )
+        candles = [candle(at(MONDAY, 7, 15), 112, 112, 99, 111), candle(at(MONDAY, 7, 30), 111, 121, 110, 120)]
+        result = replay_setup(setup, candles, PARAMS)
+        self.assertEqual(result.close_reason, "TP")  # low 99 would have hit the old range stop at 100
+        self.assertAlmostEqual(result.pnl_r, (10 - (PARAMS.maker_fee + PARAMS.taker_fee) * 110) / 12, places=3)
 
 
 class ReplaySetupTest(unittest.TestCase):

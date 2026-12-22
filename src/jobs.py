@@ -20,10 +20,10 @@ from src.telegram_client import send_telegram_message
 from src.time_utils import utc_to_local_naive
 from src.xau_session_strategy import STRATEGY_VERSION as XAU_STRATEGY_VERSION
 from src.xau_session_strategy import TIMEFRAME as XAU_TIMEFRAME
-from src.xau_session_strategy import XauSessionParams, XauSetup, find_setup, replay_setup
+from src.xau_session_strategy import XauSessionParams, XauSetup, find_setup, replay_setup, with_atr_stop
 from src.xau_trend_strategy import STRATEGY_VERSION as XAU_TREND_VERSION
 from src.xau_trend_strategy import TIMEFRAME as XAU_TREND_TIMEFRAME
-from src.xau_trend_strategy import DailyBar, TrendParams, TrendPosition, atr_pct_before, daily_bars
+from src.xau_trend_strategy import DailyBar, TrendParams, TrendPosition, atr_before, daily_bars
 from src.xau_trend_strategy import advance as advance_trend
 from src.xau_trend_strategy import find_entry as find_trend_entry
 from src.xau_live import ACTIVE_LIVE_STATUSES, LIVE_ORDER_SIZE_OZ, LiveConfig, LiveTimes, open_leg, sync_leg
@@ -274,11 +274,12 @@ def sync_xau_live(storage, now: datetime | None = None) -> None:
 
 
 def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
+    stop_basis = " (biên đối diện, thiếu ATR)" if setup.atr_pct is None else f" ({xau_params().stop_atr_mult:g} x ATR ngày)"
     return (
         f"[{signal.symbol}] PAPER - Lệnh chờ {SIDE_LABELS.get(signal.side, signal.side)} (London breakout-retest)\n"
         f"Vùng phiên Á: {setup.range_low:.2f} - {setup.range_high:.2f}\n"
         f"Limit: {signal.entry_price:.2f}\n"
-        f"SL: {signal.stop_loss:.2f}\n"
+        f"SL: {signal.stop_loss:.2f}{stop_basis}\n"
         f"TP: {signal.take_profit:.2f}\n"
         f"RR: {signal.risk_reward:.2f}\n"
         f"Rủi ro mỗi 0.01 lot (1 oz): ${abs(signal.entry_price - signal.stop_loss):.2f}\n"
@@ -292,7 +293,8 @@ def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
 def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] | None = None) -> list[int]:
     """Records and announces the setup; with Bitget credentials a real limit order mirrors it (ATR filter passed)."""
     now = now or datetime.now(UTC)
-    setup = find_setup(fetch_xau_candles(limit=200), now, xau_params())
+    params = xau_params()
+    setup = find_setup(fetch_xau_candles(limit=200), now, params)
     if setup is None:
         return []
     if now >= setup.expires_at:
@@ -306,8 +308,15 @@ def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] 
         return []
 
     bars = load_xau_daily_bars() if bars is None else bars
-    atr_pct = atr_pct_before(bars, setup.signal_close_time.date())
-    setup = replace(setup, atr_pct=round(atr_pct, 3) if atr_pct is not None else None)
+    atr_values = atr_before(bars, setup.signal_close_time.date())
+    atr_pct = None
+    if atr_values is None:
+        # Paper only in this case: live orders need the ATR filter, so the fallback stop never reaches Bitget.
+        logger.warning("XAU London: no daily ATR, the paper stop falls back to the opposite range edge.")
+    else:
+        atr, atr_pct = atr_values
+        setup = replace(with_atr_stop(setup, atr, params), atr_pct=round(atr_pct, 3))
+    risk = abs(setup.entry_price - setup.stop_loss)
     signal = storage.create_trade_signal(
         TradeSignal(
             symbol=symbol,
@@ -320,7 +329,7 @@ def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] 
             entry_price=setup.entry_price,
             stop_loss=setup.stop_loss,
             take_profit=setup.take_profit,
-            risk_reward=settings.xau_session_rr,
+            risk_reward=round(abs(setup.take_profit - setup.entry_price) / risk, 2),
             signal_score=0,
             reason="Nến M15 đóng ngoài vùng phiên Á trong giờ mở London, chờ giá retest cạnh vừa phá.",
             setup_json=setup.to_json(),
@@ -330,7 +339,7 @@ def scan_xau_session(storage, now: datetime | None = None, bars: list[DailyBar] 
     message = format_xau_pending_message(signal, setup)
     if atr_pct is not None and atr_pct >= settings.xau_session_min_atr_pct:
         live_note = start_xau_live(
-            signal, limit_price=setup.entry_price, risk_per_oz=abs(setup.entry_price - setup.stop_loss), now=now
+            signal, limit_price=setup.entry_price, risk_per_oz=risk, now=now
         )
     else:
         # Low-volatility days lost money in every backtest year: tracked on paper only.
@@ -520,7 +529,7 @@ def build_recommendation(closed_trades: list[TradeSignal], winrate: float) -> st
         return "Chưa có đủ dữ liệu để đưa ra đề xuất."
 
     if normalize_strategy_version(closed_trades[0].strategy_version) == XAU_STRATEGY_VERSION:
-        return "Paper mode: tiếp tục thu thập dữ liệu. Mốc backtest: WR ~65%, +0.2R/lệnh sau phí."
+        return "Paper mode: tiếp tục thu thập dữ liệu. Mốc backtest sau phí (lọc ATR): WR 61-67%, +0.1 đến +0.2R/lệnh."
     if normalize_strategy_version(closed_trades[0].strategy_version) == XAU_TREND_VERSION:
         return "Paper mode: ít lệnh (~5-8/năm), winrate ~50%, lợi nhuận đến từ vài lệnh chạy dài."
 
