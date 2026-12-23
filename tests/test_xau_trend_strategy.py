@@ -80,11 +80,10 @@ class FindEntryTest(unittest.TestCase):
         self.assertEqual((position.side, position.entry_price, position.initial_risk, position.stop_loss), ("LONG", 105, 4.0, 101))
         self.assertEqual(position.signal_day, bars[-1].day)
 
-    def test_short_breakout(self) -> None:
+    def test_breakdown_opens_no_short(self) -> None:
         bars = flat_bars(6)
         bars.append(DailyBar(next_day(bars), 100, 100, 94, 95))
-        position = find_entry(bars, PARAMS)
-        self.assertEqual((position.side, position.stop_loss), ("SHORT", 99))
+        self.assertIsNone(find_entry(bars, PARAMS))
 
     def test_no_entry_inside_channel_or_without_history(self) -> None:
         self.assertIsNone(find_entry(flat_bars(8), PARAMS))
@@ -121,6 +120,17 @@ class AdvanceTest(unittest.TestCase):
         self.bars[-1] = DailyBar(self.bars[-1].day, 98, 99, 97, 98)  # gap below the stop
         gap = advance(self.position, self.bars, PARAMS)
         self.assertEqual((gap.close_price, gap.pnl_r), (98, -1.75))
+
+    def test_short_recorded_before_the_long_only_rule_still_trails_and_closes(self) -> None:
+        bars = flat_bars(7)
+        short = TrendPosition("SHORT", 100, 4.0, 104, bars[-1].day, bars[-1].day)
+        bars.append(DailyBar(next_day(bars), 100, 100, 94, 95))
+        trailed = advance(short, bars, PARAMS)
+        self.assertEqual((trailed.closed, trailed.position.stop_loss), (False, 99))  # 95 + 2 x ATR 2
+
+        bars.append(DailyBar(next_day(bars), 96, 100, 95, 99))
+        closed = advance(trailed.position, bars, PARAMS)
+        self.assertEqual((closed.closed, closed.close_price, closed.pnl_r), (True, 99, 0.25))
 
     def test_fees_are_deducted(self) -> None:
         self.add(104, 104, 100, 101)

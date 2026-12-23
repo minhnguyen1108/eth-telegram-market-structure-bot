@@ -29,8 +29,8 @@ LIVE_FAILED = "LIVE_FAILED"        # an order step failed; see bitget_error
 ACTIVE_LIVE_STATUSES = [LIVE_PENDING, LIVE_OPEN]
 
 OZ_PER_LOT = 100
-LIVE_ORDER_LOTS = 0.02  # fixed size of every live XAU order, chosen by the owner (not risk-based)
-LIVE_ORDER_SIZE_OZ = LIVE_ORDER_LOTS * OZ_PER_LOT  # Bitget XAUUSDT sizes are in oz: 0.02 lot = 2 oz
+LIVE_ORDER_LOTS = 0.01  # fixed size of every live XAU order, chosen by the owner (not risk-based)
+LIVE_ORDER_SIZE_OZ = LIVE_ORDER_LOTS * OZ_PER_LOT  # Bitget XAUUSDT sizes are in oz: 0.01 lot = 1 oz
 # Stop distance (fraction of price) x leverage must stay below this, so the stop fires well before liquidation.
 MAX_LEVERAGED_STOP = 0.5
 BITGET_ERRORS = (requests.RequestException, RuntimeError, ValueError, KeyError)

@@ -109,6 +109,13 @@ class XauTrendJobsTest(unittest.TestCase):
         created, _ = self.scan(storage, bars, utc(bars[-1]))
         self.assertEqual(created, [])
 
+    def test_breakdown_opens_no_short_and_sends_nothing(self) -> None:
+        storage, bars = FakeStorage(), flat_bars(25)
+        bars.append(DailyBar(next_day(bars), 100, 100, 94, 95))  # closes below the 20-bar low
+        created, telegram = self.scan(storage, bars, utc(bars[-1]))
+        self.assertEqual((created, storage.signals), ([], []))
+        telegram.assert_not_called()
+
     def test_stale_daily_feed_does_not_open_a_position(self) -> None:
         storage, bars = FakeStorage(), breakout_history()
         created, telegram = self.scan(storage, bars, utc(bars[-1], days=6))

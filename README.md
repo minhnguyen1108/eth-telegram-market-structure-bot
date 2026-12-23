@@ -24,8 +24,8 @@ A valid setup requires:
 
 ## XAU London Breakout-Retest (paper mode)
 
-Enabled with `XAU_SESSION_ENABLED=true` (GitHub repository variable). Paper only: signals are stored and
-sent to Telegram, no order is ever sent to Bitget.
+Enabled with `XAU_SESSION_ENABLED=true` (GitHub repository variable). This section describes the paper record:
+signals are stored and sent to Telegram. Real orders: see "XAU live trading on Bitget" below.
 
 - Data: Bitget `XAUUSDT` USDT-M perpetual, 15m candles (public endpoint, no API key).
 - Asian range: high/low of candles opened 00:00-07:00 UTC.
@@ -38,36 +38,51 @@ sent to Telegram, no order is ever sent to Bitget.
 - Trade lifecycle: `PENDING` -> `OPEN` -> `CLOSED`, or `PENDING` -> `CANCELLED`. Only `CLOSED` trades count in winrate.
 - Daily summary: XAU paper trades get their own Telegram report and are excluded from the stored `daily_summaries`.
 
-Backtest reference (ATR filter on, Bitget fees, 2 oz per trade):
+Backtest reference (ATR filter on, Bitget fees, 1 oz per trade = the live size):
 
 | Data | Stop | Trades | Winrate | Total | Max drawdown | Worst trade |
 |---|---|---|---|---|---|---|
-| PAXG 12/2023-11/2026 | opposite edge (old) | 212 | 57% | +$1,238 | $668 | -$581 |
-| PAXG 12/2023-11/2026 | 0.6 x ATR | 212 | 61% | +$1,907 | $669 | -$360 |
-| Bitget 12/2025-12/2026 | opposite edge (old) | 86 | 65% | +$1,815 | $720 | -$617 |
-| Bitget 12/2025-12/2026 | 0.6 x ATR | 86 | 67% | +$2,649 | $245 | -$202 |
+| PAXG 9/2020-10/2023, never used for tuning | opposite edge (old) | 210 | 53% | -$145 | $236 | -$57 |
+| PAXG 9/2020-10/2023, never used for tuning | **0.6 x ATR (current)** | 210 | 63% | +$85 | $193 | -$31 |
+| PAXG 9/2020-10/2023, never used for tuning | closer of the two | 210 | 53% | -$117 | $197 | -$24 |
+| PAXG 11/2023-11/2026 | opposite edge (old) | 212 | 57% | +$619 | $334 | -$290 |
+| PAXG 11/2023-11/2026 | **0.6 x ATR (current)** | 212 | 61% | +$954 | $334 | -$180 |
+| PAXG 11/2023-11/2026 | closer of the two | 212 | 57% | +$834 | $153 | -$99 |
+| Bitget 12/2025-12/2026 | opposite edge (old) | 86 | 65% | +$907 | $360 | -$308 |
+| Bitget 12/2025-12/2026 | **0.6 x ATR (current)** | 86 | 67% | +$1,324 | $123 | -$101 |
+| Bitget 12/2025-12/2026 | closer of the two | 86 | 65% | +$1,162 | $152 | -$101 |
 
-The ATR stop was picked among ~60 variants on overlapping data; 0.5-0.8 x ATR all beat the old stop, but the
-improvement is not statistically certain.
+Do not tighten the stop to cut the loss per trade, change the size instead: over the 422 PAXG trades 0.6 x ATR beat the
+tighter "closer of the two" (paired t = 2.9), also on the years no rule was tuned on. The edge is thin after Bitget
+fees (+0.06R per trade over the 422 trades); fees take about half of the gross profit. Dollar results grow with
+volatility: ATR14 averaged about $59 on these trades and was about $100 in 12/2026.
 
 - ATR tag: each setup stores the daily ATR14 as % of price (weekday bars before the signal day). Setups with
   `atr_pct >= XAU_SESSION_MIN_ATR_PCT` (default 1.4) are tagged "ĐẠT", the others "BIẾN ĐỘNG THẤP" (tracked
   only). All setups are still recorded; the daily report splits the two groups. On 2024-2025 the filter turned
-  -0.04R into +0.08R per trade (weak evidence, t ~ 1).
+  -0.04R into +0.08R per trade (weak evidence, t ~ 1); on 9/2020-10/2023 it did not help.
 - A setup found after its limit order expired (late scan) is not announced.
 
 ## XAU D1 Trend (paper mode)
 
 Enabled with `XAU_TREND_ENABLED=true`. Meant to offset the London setup: it earns in sustained trends, when
-intraday breakouts fail. Paper only, same Bitget feed (4H candles aggregated into UTC weekday daily bars).
+intraday breakouts fail. Same Bitget feed (4H candles aggregated into UTC weekday daily bars).
 
-- Entry: daily close above the high (LONG) / below the low (SHORT) of the previous `XAU_TREND_LOOKBACK` bars (20).
+- Entry: daily close above the high of the previous `XAU_TREND_LOOKBACK` bars (20). LONG only, breakdowns are ignored.
 - Initial stop: `XAU_TREND_ATR_MULT` x ATR14 (2.0). The stop trails each close and only moves in the trade's favour.
 - No take profit, one position at a time, `pnl_r` net of taker fees on both sides. Telegram on entry, stop moves, exit.
 - Trailing state lives in `setup_json` (`stop_loss`, `last_day`), no schema change.
 
-Backtest reference (PAXGUSDT 12/2023-11/2026, 20 bars, 2x ATR, CFD cost): 23 trades, +0.95R per trade, profitable each year,
-but helped by gold's bull market (15 longs +23.3R, 8 shorts -1.5R). Overnight swap / funding is not modelled.
+Backtest reference (20 bars, 2x ATR, taker fees, no overnight swap / funding):
+
+| Data | Side | Trades | Winrate | Per trade | Total |
+|---|---|---|---|---|---|
+| Gold futures 2000-2026 | **LONG (current)** | 163 | 45% | +0.41R | +66.9R |
+| Gold futures 2000-2026 | SHORT (dropped) | 129 | 29% | -0.28R | -36.4R |
+| PAXG 9/2020-11/2026 | **LONG (current)** | 28 | 57% | +0.84R | +23.6R |
+
+The PAXG years include a strong bull market (2020-2023 made only +1.0R), so expect less than +0.84R per trade. Without
+shorts nothing offsets a long decline: in 9/2011-12/2015 shorts made +4R while longs lost about 1R.
 
 ## XAU live trading on Bitget
 
@@ -82,8 +97,8 @@ Requirements, checked before every entry (otherwise the signal is marked `LIVE_S
   Keep `BITGET_TRADING_ENABLED=false` unless the old ETH strategy should trade live too.
 
 Behaviour:
-- Fixed size 0.02 lot = 2 oz per order on both legs (`LIVE_ORDER_LOTS` in `src/xau_live.py`). The D1 stop is ~6x wider
-  than the London stop, so one D1 loss costs about as much as six London losses.
+- Fixed size 0.01 lot = 1 oz per order on both legs (`LIVE_ORDER_LOTS` in `src/xau_live.py`). The initial D1 stop is
+  2 x ATR and the London stop 0.6 x ATR, so one D1 loss at the initial stop costs about as much as three London losses.
 - London: only days that pass the ATR filter. GTC limit at the broken edge; after a (partial) fill the rest is
   cancelled and a size-bound SL (`loss_plan`) and TP (`profit_plan`) are placed; unfilled orders are cancelled at
   expiry; open legs are closed at market at 20:00 UTC.

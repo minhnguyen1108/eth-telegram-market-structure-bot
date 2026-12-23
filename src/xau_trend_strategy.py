@@ -1,12 +1,13 @@
 """XAU D1 trend-following (Donchian breakout + ATR trailing stop), paper mode.
 
 Rules (UTC weekday daily bars built from intraday candles; Saturday/Sunday are ignored):
-1. Entry at the daily close when it breaks the high (LONG) / low (SHORT) of the previous `lookback` bars.
+1. LONG entry at the daily close when it breaks the high of the previous `lookback` bars. No shorts.
 2. Initial risk = atr_mult * ATR(atr_period) measured on the bars BEFORE the signal bar.
-3. Stop trails on each later close: close -/+ atr_mult * ATR, it only moves in the trade's favour.
+3. Stop trails on each later close: close - atr_mult * ATR, it only moves in the trade's favour.
 4. Exit when a bar touches the stop (gap-through fills at the open). No take profit. One position at a time.
 
-Backtest on PAXGUSDT 12/2023-11/2026 (lookback 20, 2x ATR): 23 trades, +0.95R/trade, profitable every year.
+Backtest (lookback 20, 2x ATR, taker fees, no funding): gold futures 2000-2026 163 longs, +0.41R/trade (shorts
+-0.28R/trade over 129 trades, hence LONG only); PAXGUSDT 9/2020-11/2026 28 longs, +0.84R/trade.
 The module is pure so the live bot and the backtest share the same rules. It also hosts the daily ATR helper
 used to tag London-breakout setups.
 """
@@ -116,7 +117,7 @@ class TrendUpdate:
 
 
 def find_entry(bars: list[DailyBar], params: TrendParams) -> TrendPosition | None:
-    """Entry signal on the LAST complete bar, or None."""
+    """LONG entry signal on the LAST complete bar, or None."""
     index = len(bars) - 1
     if index < params.lookback:
         return None
@@ -125,18 +126,18 @@ def find_entry(bars: list[DailyBar], params: TrendParams) -> TrendPosition | Non
         return None
     window = bars[index - params.lookback:index]
     bar = bars[index]
-    if bar.close > max(item.high for item in window):
-        side, direction = "LONG", 1
-    elif bar.close < min(item.low for item in window):
-        side, direction = "SHORT", -1
-    else:
+    # Breakdowns are ignored on purpose: over 26 years of gold data this rule lost money on shorts.
+    if bar.close <= max(item.high for item in window):
         return None
     risk = params.atr_mult * atr
-    return TrendPosition(side, bar.close, risk, bar.close - direction * risk, bar.day, bar.day)
+    return TrendPosition("LONG", bar.close, risk, bar.close - risk, bar.day, bar.day)
 
 
 def advance(position: TrendPosition, bars: list[DailyBar], params: TrendParams) -> TrendUpdate:
-    """Apply every bar after `position.last_day`: stop check first, then trail on the close."""
+    """Apply every bar after `position.last_day`: stop check first, then trail on the close.
+
+    Both sides are handled, so a SHORT recorded before the LONG-only rule can still trail and close.
+    """
     direction = 1 if position.side == "LONG" else -1
     fee_r = 2 * params.taker_fee * position.entry_price / position.initial_risk
     stop = position.stop_loss

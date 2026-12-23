@@ -368,14 +368,14 @@ def format_xau_trend_entry_message(signal: TradeSignal, position: TrendPosition)
         f"tại giá đóng ngày {position.signal_day:%d/%m}\n"
         f"Entry: {signal.entry_price:.2f}\n"
         f"SL ban đầu: {signal.stop_loss:.2f} ({params.atr_mult:g} x ATR{params.atr_period} = {position.initial_risk:.2f})\n"
-        f"Không đặt TP: SL dời theo giá đóng ngày -/+ {params.atr_mult:g} x ATR\n"
+        f"Không đặt TP: SL dời lên theo giá đóng ngày - {params.atr_mult:g} x ATR\n"
         f"Rủi ro mỗi 0.01 lot (1 oz): ${position.initial_risk:.2f}\n"
         f"Lý do: {signal.reason}"
     )
 
 
 def scan_xau_trend(storage, now: datetime | None = None, bars: list[DailyBar] | None = None) -> list[int]:
-    """One D1 trend position at a time, entered at the last daily close; mirrored live when enabled."""
+    """One LONG D1 trend position at a time, entered at the last daily close; mirrored live when enabled."""
     now = now or datetime.now(UTC)
     if any(trade.strategy_version == XAU_TREND_VERSION for trade in storage.list_open_trades()):
         return []
@@ -406,7 +406,7 @@ def scan_xau_trend(storage, now: datetime | None = None, bars: list[DailyBar] | 
             take_profit=0.0,  # no take profit: exits only on the trailing stop
             risk_reward=0.0,
             signal_score=0,
-            reason=f"Giá đóng D1 vượt {'đỉnh' if position.side == 'LONG' else 'đáy'} {params.lookback} phiên trước.",
+            reason=f"Giá đóng D1 vượt đỉnh {params.lookback} phiên trước.",
             setup_json=position.to_json(),
             bitget_order_status="PAPER",
         )
@@ -529,9 +529,9 @@ def build_recommendation(closed_trades: list[TradeSignal], winrate: float) -> st
         return "Chưa có đủ dữ liệu để đưa ra đề xuất."
 
     if normalize_strategy_version(closed_trades[0].strategy_version) == XAU_STRATEGY_VERSION:
-        return "Paper mode: tiếp tục thu thập dữ liệu. Mốc backtest sau phí (lọc ATR): WR 61-67%, +0.1 đến +0.2R/lệnh."
+        return "Paper mode: tiếp tục thu thập dữ liệu. Mốc backtest sau phí (lọc ATR): 6 năm WR ~62%, +0.06R/lệnh; 1 năm gần nhất WR ~67%, +0.22R/lệnh."
     if normalize_strategy_version(closed_trades[0].strategy_version) == XAU_TREND_VERSION:
-        return "Paper mode: ít lệnh (~5-8/năm), winrate ~50%, lợi nhuận đến từ vài lệnh chạy dài."
+        return "Paper mode: chỉ LONG, ít lệnh (~4-6/năm), winrate ~45-55%, lợi nhuận đến từ vài lệnh chạy dài."
 
     score_threshold = strategy_min_score(closed_trades[0].strategy_version)
     by_side = Counter(trade.side for trade in closed_trades if trade.outcome == "LOSS")

@@ -9,7 +9,8 @@ Rules (all times UTC, 15m candles):
 5. At most one setup per UTC day; no setups on Saturday/Sunday.
 
 Backtest with this stop, ATR filter on, Bitget fees: XAUUSDT 12/2025-12/2026 86 trades, WR 67%, +0.22R/trade;
-PAXG 12/2023-11/2026 212 trades, WR 61%, +0.10R/trade.
+PAXG 12/2023-11/2026 212 trades, WR 61%, +0.10R/trade; PAXG 9/2020-10/2023 (never used for tuning) 210 trades,
+WR 63%, +0.02R/trade.
 Every function here is pure so the live bot and the backtest share exactly the same rules.
 """
 from __future__ import annotations
