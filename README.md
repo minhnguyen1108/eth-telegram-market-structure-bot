@@ -32,35 +32,43 @@ signals are stored and sent to Telegram. Real orders: see "XAU live trading on B
 - Signal: the first 15m candle opened 07:00-10:00 UTC that closes outside the range.
 - Entry: limit at the broken edge, valid for 6 candles; cancelled if price does not retest.
 - SL: 0.6 x daily ATR14 from the entry. TP: `XAU_SESSION_RR` x Asian range height (default 1.0), so the real
-  reward/risk varies per trade. Forced exit at 20:00 UTC. Without daily history the paper SL falls back to the
-  opposite range edge and no live order is placed.
+  reward/risk varies per trade. Without daily history the paper SL falls back to the opposite range edge and no live
+  order is placed.
+- Forced exit: 20:00 UTC of the day after the signal. A Friday trade is closed at 20:00 UTC the same day, so nothing is
+  held over the weekend. Yesterday's and today's trades can therefore be open together for part of a day.
 - One setup per UTC day, none on Saturday/Sunday. `pnl_r` is stored net of Bitget fees (maker in, taker out).
 - Trade lifecycle: `PENDING` -> `OPEN` -> `CLOSED`, or `PENDING` -> `CANCELLED`. Only `CLOSED` trades count in winrate.
 - Daily summary: XAU paper trades get their own Telegram report and are excluded from the stored `daily_summaries`.
 
-Backtest reference (ATR filter on, Bitget fees, 1 oz per trade = the live size):
+Backtest reference (current exit, ATR filter on, Bitget fees, 1 oz per trade = the live size):
 
 | Data | Stop | Trades | Winrate | Total | Max drawdown | Worst trade |
 |---|---|---|---|---|---|---|
-| PAXG 9/2020-10/2023, never used for tuning | opposite edge (old) | 210 | 53% | -$145 | $236 | -$57 |
-| PAXG 9/2020-10/2023, never used for tuning | **0.6 x ATR (current)** | 210 | 63% | +$85 | $193 | -$31 |
-| PAXG 9/2020-10/2023, never used for tuning | closer of the two | 210 | 53% | -$117 | $197 | -$24 |
-| PAXG 11/2023-11/2026 | opposite edge (old) | 212 | 57% | +$619 | $334 | -$290 |
-| PAXG 11/2023-11/2026 | **0.6 x ATR (current)** | 212 | 61% | +$954 | $334 | -$180 |
-| PAXG 11/2023-11/2026 | closer of the two | 212 | 57% | +$834 | $153 | -$99 |
-| Bitget 12/2025-12/2026 | opposite edge (old) | 86 | 65% | +$907 | $360 | -$308 |
-| Bitget 12/2025-12/2026 | **0.6 x ATR (current)** | 86 | 67% | +$1,324 | $123 | -$101 |
-| Bitget 12/2025-12/2026 | closer of the two | 86 | 65% | +$1,162 | $152 | -$101 |
+| PAXG 9/2020-10/2023, not used to pick the stop | opposite edge (old) | 210 | 55% | -$62 | $157 | -$57 |
+| PAXG 9/2020-10/2023, not used to pick the stop | **0.6 x ATR (current)** | 210 | 67% | +$172 | $178 | -$31 |
+| PAXG 9/2020-10/2023, not used to pick the stop | closer of the two | 210 | 55% | -$73 | $201 | -$28 |
+| PAXG 11/2023-11/2026 | opposite edge (old) | 212 | 60% | +$1,230 | $334 | -$290 |
+| PAXG 11/2023-11/2026 | **0.6 x ATR (current)** | 212 | 66% | +$1,592 | $275 | -$180 |
+| PAXG 11/2023-11/2026 | closer of the two | 212 | 60% | +$1,500 | $251 | -$99 |
+| Bitget 12/2025-12/2026 | opposite edge (old) | 86 | 66% | +$1,237 | $360 | -$308 |
+| Bitget 12/2025-12/2026 | **0.6 x ATR (current)** | 86 | 69% | +$1,665 | $197 | -$104 |
+| Bitget 12/2025-12/2026 | closer of the two | 86 | 66% | +$1,533 | $238 | -$101 |
 
 Do not tighten the stop to cut the loss per trade, change the size instead: over the 422 PAXG trades 0.6 x ATR beat the
-tighter "closer of the two" (paired t = 2.9), also on the years no rule was tuned on. The edge is thin after Bitget
-fees (+0.06R per trade over the 422 trades); fees take about half of the gross profit. Dollar results grow with
-volatility: ATR14 averaged about $59 on these trades and was about $100 in 12/2026.
+tighter "closer of the two" (paired t = 2.5, in ATR units), also on the years not used to pick it. The edge is thin
+after Bitget fees (+0.10R per trade over the 422 trades); fees take about a third of the gross profit. Dollar results
+grow with volatility: ATR14 averaged about $59 on these trades and was about $100 in 12/2026.
+
+Until 25/12/2026 every trade was closed at 20:00 UTC of the signal day. Holding one more day took the 422 PAXG trades
+from +$1,039 to +$1,764 and lowered the drawdown in both PAXG periods, but raised it from $123 to $197 on the Bitget
+year. The evidence is weak (paired t = 2.1): the exit was picked from about 20 variants on all six years, so no period
+is an independent test of it, and most of the gain comes from 2022 and 2026.
 
 - ATR tag: each setup stores the daily ATR14 as % of price (weekday bars before the signal day). Setups with
   `atr_pct >= XAU_SESSION_MIN_ATR_PCT` (default 1.4) are tagged "ĐẠT", the others "BIẾN ĐỘNG THẤP" (tracked
-  only). All setups are still recorded; the daily report splits the two groups. On 2024-2025 the filter turned
-  -0.04R into +0.08R per trade (weak evidence, t ~ 1); on 9/2020-10/2023 it did not help.
+  only). All setups are still recorded; the daily report splits the two groups. On 2024-2025, where the threshold was
+  picked, the filter turns -0.08R into +0.10R per trade; on 9/2020-10/2023 it did not help (+0.07R without it, +0.06R
+  with it).
 - A setup found after its limit order expired (late scan) is not announced.
 
 ## XAU D1 Trend (paper mode)
@@ -101,7 +109,9 @@ Behaviour:
   2 x ATR and the London stop 0.6 x ATR, so one D1 loss at the initial stop costs about as much as three London losses.
 - London: only days that pass the ATR filter. GTC limit at the broken edge; after a (partial) fill the rest is
   cancelled and a size-bound SL (`loss_plan`) and TP (`profit_plan`) are placed; unfilled orders are cancelled at
-  expiry; open legs are closed at market at 20:00 UTC.
+  expiry; open legs are closed at market at 20:00 UTC of the next day (Friday legs the same day).
+- Up to three legs can be open at once: yesterday's and today's London trade plus the D1 trend. Keep isolated margin
+  free for 3 oz, otherwise Bitget rejects the newest order.
 - D1 trend: market entry (skipped if more than 24 h after the daily close) with a size-bound SL placed in the same
   run; the exchange SL follows the paper trailing stop; the leg is closed when the paper trade exits.
 - Both scan and evaluate runs sync live legs, so a fresh London fill is unprotected for at most ~8 minutes.

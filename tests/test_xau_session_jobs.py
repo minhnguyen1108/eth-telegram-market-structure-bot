@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.jobs import evaluate_xau_trades, scan_xau_session, sync_xau_live
+from src.jobs import evaluate_xau_trades, format_closed_trade_detail, scan_xau_session, sync_xau_live
 from src.xau_trend_strategy import DailyBar
-from test_xau_session_strategy import MONDAY, STEP, asian_session, at, candle
+from test_xau_session_strategy import MONDAY, STEP, TUESDAY, asian_session, at, candle
 
 FAKE_SETTINGS = SimpleNamespace(
     xau_session_symbol="XAUUSDT",
@@ -83,6 +83,7 @@ class XauSessionJobsTest(unittest.TestCase):
         self.assertEqual((signal.status, signal.bitget_order_status, signal.entry_price), ("PENDING", "PAPER", 110))
         self.assertTrue(signal.telegram_sent)
         self.assertIn("PAPER", telegram.call_args.args[2])
+        self.assertIn("Đóng bắt buộc: 03:00 16/12", telegram.call_args.args[2])  # Tuesday 20:00 UTC, local time
         telegram_again.assert_not_called()
 
     def test_setup_found_after_expiry_is_not_announced(self) -> None:
@@ -132,6 +133,25 @@ class XauSessionJobsTest(unittest.TestCase):
         self.assertEqual((trade.status, trade.outcome, trade.close_price), ("CLOSED", "WIN", 120))
         self.assertLess(trade.pnl_r, 1.0)  # fees are deducted
         telegram.assert_not_called()  # the closed summary is sent by run_trade_evaluation
+
+    def test_new_signal_is_taken_while_yesterdays_trade_is_still_open(self) -> None:
+        storage = FakeStorage()
+        self.scan(storage, BREAKOUT_DAY, at(MONDAY, 7, 16))
+        # Filled on Monday at 110 (SL 100, TP 120), then neither is touched until Tuesday's exit hour.
+        monday = [candle(at(MONDAY, 7, 15), 112, 112, 109.5, 111)]
+        monday += [candle(at(MONDAY, 7, 30) + STEP * k, 112, 113, 109, 111) for k in range(66)]
+        tuesday = [candle(TUESDAY + STEP * k, 110, 112, 108, 110) for k in range(28)]
+        tuesday += [candle(at(TUESDAY, 7), 110, 114, 110, 113.5)]
+        history = BREAKOUT_DAY + monday + tuesday
+
+        created, _ = self.scan(storage, history, at(TUESDAY, 7, 16))
+        self.assertEqual(created, [2])
+
+        until_exit = [candle(at(TUESDAY, 7, 15) + STEP * k, 113, 114, 111, 113) for k in range(52)]  # last one opens 20:00
+        closed, _ = self.evaluate(storage, history + until_exit)
+        self.assertEqual([trade.id for trade in closed], [1])
+        self.assertEqual([signal.status for signal in storage.signals], ["CLOSED", "OPEN"])
+        self.assertIn("Hết giờ giữ lệnh", format_closed_trade_detail(closed[0]))
 
     def test_pending_trade_is_cancelled_without_retest(self) -> None:
         storage = FakeStorage()

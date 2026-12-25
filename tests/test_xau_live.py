@@ -197,6 +197,20 @@ class LondonLiveTest(unittest.TestCase):
         self.assertEqual(sorted(client.cancelled_plans), ["p1", "p2"])
         self.assertEqual(leg_of(trade).close_reason, "TIME")
 
+    def test_time_exit_leaves_a_newer_overlapping_leg_protected(self) -> None:
+        # Yesterday's leg runs out of time while today's leg on the same side stays open.
+        client = FakeClient()
+        older, newer = open_london(client), london_trade()
+        newer.id = 56
+        newer_times = LiveTimes(expires_at=LONDON_TIMES.expires_at, exit_at=LONDON_TIMES.exit_at + timedelta(days=1))
+        open_leg(client, CONFIG, newer, limit_price=3690.40, risk_per_oz=32.22, now=NOW, times=newer_times)
+        for now in (NOW, LONDON_TIMES.exit_at):
+            sync_leg(client, CONFIG, older, now=now, times=LONDON_TIMES)
+            sync_leg(client, CONFIG, newer, now=now, times=newer_times)
+        self.assertEqual((older.bitget_order_status, newer.bitget_order_status), (LIVE_CLOSED, LIVE_OPEN))
+        self.assertEqual([order["size"] for order in client.orders if order["trade_side"] == "close"], [1.0])
+        self.assertEqual(client.pending, {leg_of(newer).sl_order_id, leg_of(newer).tp_order_id})
+
     def test_failed_time_exit_keeps_the_exchange_stop(self) -> None:
         client = FakeClient()
         trade = open_london(client)

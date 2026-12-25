@@ -11,6 +11,7 @@ from src.binance_client import Candle
 from src.xau_session_strategy import XauSessionParams, XauSetup, find_setup, replay_setup, with_atr_stop
 
 MONDAY = datetime(2026, 12, 14, tzinfo=UTC)
+TUESDAY = MONDAY + timedelta(days=1)
 STEP = timedelta(minutes=15)
 PARAMS = XauSessionParams(rr=1.0)
 
@@ -36,7 +37,7 @@ class FindSetupTest(unittest.TestCase):
         self.assertEqual(setup.side, "LONG")
         self.assertEqual((setup.entry_price, setup.stop_loss, setup.take_profit), (110, 100, 120))
         self.assertEqual(setup.expires_at, at(MONDAY, 8, 45) - timedelta(milliseconds=1))
-        self.assertEqual(setup.exit_at, at(MONDAY, 20))
+        self.assertEqual(setup.exit_at, at(TUESDAY, 20))
 
     def test_short_breakout_arms_limit_at_range_low(self) -> None:
         candles = asian_session() + [candle(at(MONDAY, 7), 105, 105, 97, 98)]
@@ -57,6 +58,13 @@ class FindSetupTest(unittest.TestCase):
     def test_ignores_breakout_after_window(self) -> None:
         candles = asian_session() + [candle(at(MONDAY, 10), 105, 113, 105, 112)]
         self.assertIsNone(find_setup(candles, at(MONDAY, 11), PARAMS))
+
+    def test_exit_is_one_day_later_but_never_after_friday(self) -> None:
+        for weekday, signal_offset, exit_offset in (("Monday", 0, 1), ("Thursday", 3, 4), ("Friday", 4, 4)):
+            with self.subTest(weekday=weekday):
+                day = MONDAY + timedelta(days=signal_offset)
+                setup = find_setup(asian_session(day) + [candle(at(day, 7), 105, 113, 105, 112)], at(day, 7, 16), PARAMS)
+                self.assertEqual(setup.exit_at, at(MONDAY + timedelta(days=exit_offset), 20))
 
     def test_skips_weekend(self) -> None:
         saturday = MONDAY - timedelta(days=2)
@@ -124,12 +132,22 @@ class ReplaySetupTest(unittest.TestCase):
         candles = [candle(at(MONDAY, 7, 15), 112, 112, 109.5, 111), candle(at(MONDAY, 7, 30), 111, 121, 99, 105)]
         self.assertEqual(replay_setup(self.setup, candles, PARAMS).close_reason, "SL")
 
-    def test_forced_exit_at_20_utc(self) -> None:
+    def test_open_trade_is_held_overnight_then_closed_at_20_utc_the_next_day(self) -> None:
         candles = [candle(at(MONDAY, 7, 15), 112, 112, 109.5, 111)]
-        candles += [candle(at(MONDAY, 7, 30) + STEP * k, 112, 114, 111, 113) for k in range(51)]  # up to 20:15
+        candles += [candle(at(MONDAY, 7, 30) + STEP * k, 112, 114, 111, 113) for k in range(147)]  # up to Tuesday 20:15
+        self.assertEqual(replay_setup(self.setup, candles[:-1], PARAMS).status, "OPEN")
         result = replay_setup(self.setup, candles, PARAMS)
-        self.assertEqual((result.status, result.close_reason, result.close_time), ("CLOSED", "TIME", at(MONDAY, 20)))
+        self.assertEqual((result.status, result.close_reason, result.close_time), ("CLOSED", "TIME", at(TUESDAY, 20)))
         self.assertAlmostEqual(result.pnl_r, 0.2 - self.fee_r, places=4)
+
+    def test_target_hit_on_the_next_day_counts(self) -> None:
+        candles = [
+            candle(at(MONDAY, 7, 15), 112, 112, 109.5, 111),
+            candle(at(MONDAY, 7, 30), 111, 115, 108, 112),
+            candle(at(TUESDAY, 9), 112, 121, 111, 120),
+        ]
+        result = replay_setup(self.setup, candles, PARAMS)
+        self.assertEqual((result.close_reason, result.close_price), ("TP", 120))
 
     def test_open_after_fill_without_exit(self) -> None:
         candles = [candle(at(MONDAY, 7, 15), 112, 112, 109.5, 111), candle(at(MONDAY, 7, 30), 111, 115, 108, 112)]

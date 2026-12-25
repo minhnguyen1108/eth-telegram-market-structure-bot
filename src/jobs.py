@@ -285,7 +285,7 @@ def format_xau_pending_message(signal: TradeSignal, setup: XauSetup) -> str:
         f"Rủi ro mỗi 0.01 lot (1 oz): ${abs(signal.entry_price - signal.stop_loss):.2f}\n"
         f"{format_atr_tag(setup.atr_pct)}\n"
         f"Hiệu lực đến: {utc_to_local_naive(setup.expires_at):%H:%M} | "
-        f"Đóng bắt buộc: {utc_to_local_naive(setup.exit_at):%H:%M}\n"
+        f"Đóng bắt buộc: {utc_to_local_naive(setup.exit_at):%H:%M %d/%m}\n"
         f"Lý do: {signal.reason}"
     )
 
@@ -616,7 +616,7 @@ def format_closed_trade_detail(trade: TradeSignal) -> str:
     elif trade.close_price is not None and trade.close_price == trade.stop_loss:
         close_reason = "Chạm SL"
     else:
-        close_reason = "Đóng cuối phiên"
+        close_reason = "Hết giờ giữ lệnh"
     close_time = trade.close_time.strftime("%Y-%m-%d %H:%M") if trade.close_time else "Không rõ"
     close_price = trade.close_price if trade.close_price is not None else 0.0
     pnl_r = trade.pnl_r if trade.pnl_r is not None else 0.0

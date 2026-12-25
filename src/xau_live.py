@@ -268,7 +268,7 @@ def _sync_open(
         return f"{_label(trade)}: Bitget đã đóng {leg.filled_size:.2f} oz do chạm {reason} (~{price:.2f})."
 
     if times.exit_at is not None and now >= times.exit_at:
-        return _close_and_report(client, config, trade, leg, pending, "TIME", "đóng cuối phiên")
+        return _close_and_report(client, config, trade, leg, pending, "TIME", "đóng vì hết giờ")
     if times.follow_paper_close and trade.status == "CLOSED":
         # The paper trend stop fired on the daily bar while the exchange stop did not: follow the paper exit.
         return _close_and_report(client, config, trade, leg, pending, "PAPER_STOP", "đóng theo tín hiệu thoát D1")

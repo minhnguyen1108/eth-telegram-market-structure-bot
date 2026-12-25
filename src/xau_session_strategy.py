@@ -5,12 +5,13 @@ Rules (all times UTC, 15m candles):
 2. The first candle opened 07:00-10:00 that CLOSES outside the range arms a limit order at the broken edge.
 3. The limit order is valid for 6 candles after the signal candle; unfilled -> cancelled.
 4. TP = entry +/- rr * range height. SL = 0.6 x daily ATR14 from the entry (`with_atr_stop`); the opposite range
-   edge is only the fallback when the daily history is missing. Any open trade is closed at 20:00.
-5. At most one setup per UTC day; no setups on Saturday/Sunday.
+   edge is only the fallback when the daily history is missing. Any open trade is closed at 20:00 of the next day;
+   a Friday trade is closed at 20:00 the same day, so nothing is held over the weekend.
+5. At most one setup per UTC day; no setups on Saturday/Sunday. Two trades can overlap for part of a day.
 
-Backtest with this stop, ATR filter on, Bitget fees: XAUUSDT 12/2025-12/2026 86 trades, WR 67%, +0.22R/trade;
-PAXG 12/2023-11/2026 212 trades, WR 61%, +0.10R/trade; PAXG 9/2020-10/2023 (never used for tuning) 210 trades,
-WR 63%, +0.02R/trade.
+Backtest with this stop and exit, ATR filter on, Bitget fees: XAUUSDT 12/2025-12/2026 86 trades, WR 69%, +0.28R/trade;
+PAXG 11/2023-11/2026 212 trades, WR 66%, +0.15R/trade; PAXG 9/2020-10/2023 210 trades, WR 67%, +0.06R/trade.
+The exit was picked on all of these years, so none of them is an independent test of it.
 Every function here is pure so the live bot and the backtest share exactly the same rules.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from src.binance_client import Candle
 
 CANDLE_INTERVAL = timedelta(minutes=15)
+FRIDAY = 4  # datetime.weekday()
 STRATEGY_VERSION = "xau_london_bo"
 TIMEFRAME = "15m"
 
@@ -35,6 +37,7 @@ class XauSessionParams:
     window_end_hour: int = 10
     fill_candles: int = 6
     exit_hour: int = 20
+    extra_hold_days: int = 1         # days an open trade may run past its signal day, never past Friday
     min_range_coverage: float = 0.9  # skip the day if too many Asian-session candles are missing
     maker_fee: float = 0.0002        # Bitget USDT-M limit entry
     taker_fee: float = 0.0006        # Bitget USDT-M market/stop exit
@@ -110,6 +113,8 @@ def find_setup(candles: list[Candle], now: datetime, params: XauSessionParams) -
     range_low = min(c.low for c in asian)
     if range_high <= range_low:
         return None
+    # One more day gives the trade time to reach its target; stopping at Friday avoids the weekend gap.
+    extra_days = min(params.extra_hold_days, FRIDAY - now.weekday())
 
     for candle in closed:
         if not range_end <= _as_utc(candle.open_time) < window_end:
@@ -132,7 +137,7 @@ def find_setup(candles: list[Candle], now: datetime, params: XauSessionParams) -
             range_low=range_low,
             signal_close_time=signal_close,
             expires_at=signal_close + CANDLE_INTERVAL * params.fill_candles,
-            exit_at=day_start + timedelta(hours=params.exit_hour),
+            exit_at=day_start + timedelta(days=extra_days, hours=params.exit_hour),
         )
     return None
 
