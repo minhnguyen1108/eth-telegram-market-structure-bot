@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.jobs import evaluate_xau_trades, format_closed_trade_detail, scan_xau_session, sync_xau_live
 from src.xau_trend_strategy import DailyBar
-from test_xau_session_strategy import MONDAY, STEP, TUESDAY, asian_session, at, candle
+from test_xau_session_strategy import MONDAY, STEP, TUESDAY, asian_session, at, candle, quiet_day
 
 FAKE_SETTINGS = SimpleNamespace(
     xau_session_symbol="XAUUSDT",
@@ -89,6 +89,12 @@ class XauSessionJobsTest(unittest.TestCase):
     def test_setup_found_after_expiry_is_not_announced(self) -> None:
         storage = FakeStorage()
         created, telegram = self.scan(storage, BREAKOUT_DAY, at(MONDAY, 9))
+        self.assertEqual((created, storage.signals), ([], []))
+        telegram.assert_not_called()
+
+    def test_day_whose_target_cannot_pay_the_fees_is_ignored(self) -> None:
+        storage = FakeStorage()
+        created, telegram = self.scan(storage, quiet_day(3641.59, 3638.94), at(MONDAY, 7, 16), bars=daily_history(1.0))
         self.assertEqual((created, storage.signals), ([], []))
         telegram.assert_not_called()
 

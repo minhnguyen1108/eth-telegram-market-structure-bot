@@ -8,9 +8,10 @@ Rules (all times UTC, 15m candles):
    edge is only the fallback when the daily history is missing. Any open trade is closed at 20:00 of the next day;
    a Friday trade is closed at 20:00 the same day, so nothing is held over the weekend.
 5. At most one setup per UTC day; no setups on Saturday/Sunday. Two trades can overlap for part of a day.
+6. No setup when the target is smaller than two round-trip fees (quiet holidays such as 25/12/2026).
 
 Backtest with this stop and exit, ATR filter on, Bitget fees: XAUUSDT 12/2025-12/2026 86 trades, WR 69%, +0.28R/trade;
-PAXG 11/2023-11/2026 212 trades, WR 66%, +0.15R/trade; PAXG 9/2020-10/2023 210 trades, WR 67%, +0.06R/trade.
+PAXG 11/2023-11/2026 212 trades, WR 66%, +0.15R/trade; PAXG 9/2020-10/2023 209 trades, WR 67%, +0.06R/trade.
 The exit was picked on all of these years, so none of them is an independent test of it.
 Every function here is pure so the live bot and the backtest share exactly the same rules.
 """
@@ -41,6 +42,7 @@ class XauSessionParams:
     min_range_coverage: float = 0.9  # skip the day if too many Asian-session candles are missing
     maker_fee: float = 0.0002        # Bitget USDT-M limit entry
     taker_fee: float = 0.0006        # Bitget USDT-M market/stop exit
+    min_target_fees: float = 2.0     # skip the day when the target is below this many round-trip fees
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,10 @@ def find_setup(candles: list[Candle], now: datetime, params: XauSessionParams) -
     range_high = max(c.high for c in asian)
     range_low = min(c.low for c in asian)
     if range_high <= range_low:
+        return None
+    # On a holiday the range can be narrower than the fees: even a trade that hits its target would lose money.
+    round_trip_fee = (params.maker_fee + params.taker_fee) * range_high
+    if params.rr * (range_high - range_low) < params.min_target_fees * round_trip_fee:
         return None
     # One more day gives the trade time to reach its target; stopping at Friday avoids the weekend gap.
     extra_days = min(params.extra_hold_days, FRIDAY - now.weekday())

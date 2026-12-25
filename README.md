@@ -36,6 +36,9 @@ signals are stored and sent to Telegram. Real orders: see "XAU live trading on B
   order is placed.
 - Forced exit: 20:00 UTC of the day after the signal. A Friday trade is closed at 20:00 UTC the same day, so nothing is
   held over the weekend. Yesterday's and today's trades can therefore be open together for part of a day.
+- Fee guard: no setup when the target is smaller than two round-trip fees (0.16% of the price, about $5.8 at $3,640).
+  On 25/12/2026 the market was closed for Christmas and the Asian range was only $2.65 against $2.91 of fees, so even a
+  trade that hit its target would have lost money. In the backtest the guard skips 3 days, all in 2023.
 - One setup per UTC day, none on Saturday/Sunday. `pnl_r` is stored net of Bitget fees (maker in, taker out).
 - Trade lifecycle: `PENDING` -> `OPEN` -> `CLOSED`, or `PENDING` -> `CANCELLED`. Only `CLOSED` trades count in winrate.
 - Daily summary: XAU paper trades get their own Telegram report and are excluded from the stored `daily_summaries`.
@@ -44,9 +47,9 @@ Backtest reference (current exit, ATR filter on, Bitget fees, 1 oz per trade = t
 
 | Data | Stop | Trades | Winrate | Total | Max drawdown | Worst trade |
 |---|---|---|---|---|---|---|
-| PAXG 9/2020-10/2023, not used to pick the stop | opposite edge (old) | 210 | 55% | -$62 | $157 | -$57 |
-| PAXG 9/2020-10/2023, not used to pick the stop | **0.6 x ATR (current)** | 210 | 67% | +$172 | $178 | -$31 |
-| PAXG 9/2020-10/2023, not used to pick the stop | closer of the two | 210 | 55% | -$73 | $201 | -$28 |
+| PAXG 9/2020-10/2023, not used to pick the stop | opposite edge (old) | 209 | 56% | -$58 | $155 | -$57 |
+| PAXG 9/2020-10/2023, not used to pick the stop | **0.6 x ATR (current)** | 209 | 67% | +$170 | $178 | -$31 |
+| PAXG 9/2020-10/2023, not used to pick the stop | closer of the two | 209 | 55% | -$68 | $201 | -$28 |
 | PAXG 11/2023-11/2026 | opposite edge (old) | 212 | 60% | +$1,230 | $334 | -$290 |
 | PAXG 11/2023-11/2026 | **0.6 x ATR (current)** | 212 | 66% | +$1,592 | $275 | -$180 |
 | PAXG 11/2023-11/2026 | closer of the two | 212 | 60% | +$1,500 | $251 | -$99 |
@@ -54,13 +57,13 @@ Backtest reference (current exit, ATR filter on, Bitget fees, 1 oz per trade = t
 | Bitget 12/2025-12/2026 | **0.6 x ATR (current)** | 86 | 69% | +$1,665 | $197 | -$104 |
 | Bitget 12/2025-12/2026 | closer of the two | 86 | 66% | +$1,533 | $238 | -$101 |
 
-Do not tighten the stop to cut the loss per trade, change the size instead: over the 422 PAXG trades 0.6 x ATR beat the
-tighter "closer of the two" (paired t = 2.5, in ATR units), also on the years not used to pick it. The edge is thin
-after Bitget fees (+0.10R per trade over the 422 trades); fees take about a third of the gross profit. Dollar results
+Do not tighten the stop to cut the loss per trade, change the size instead: over the 421 PAXG trades 0.6 x ATR beat the
+tighter "closer of the two" (paired t = 2.4, in ATR units), also on the years not used to pick it. The edge is thin
+after Bitget fees (+0.10R per trade over the 421 trades); fees take about a third of the gross profit. Dollar results
 grow with volatility: ATR14 averaged about $59 on these trades and was about $100 in 12/2026.
 
-Until 25/12/2026 every trade was closed at 20:00 UTC of the signal day. Holding one more day took the 422 PAXG trades
-from +$1,039 to +$1,764 and lowered the drawdown in both PAXG periods, but raised it from $123 to $197 on the Bitget
+Until 25/12/2026 every trade was closed at 20:00 UTC of the signal day. Holding one more day took the 421 PAXG trades
+from +$1,038 to +$1,762 and lowered the drawdown in both PAXG periods, but raised it from $123 to $197 on the Bitget
 year. The evidence is weak (paired t = 2.1): the exit was picked from about 20 variants on all six years, so no period
 is an independent test of it, and most of the gain comes from 2022 and 2026.
 

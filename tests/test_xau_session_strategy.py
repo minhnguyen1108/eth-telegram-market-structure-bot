@@ -25,6 +25,13 @@ def asian_session(day: datetime = MONDAY) -> list[Candle]:
     return [candle(day + STEP * k, 104, 110 if k == 5 else 106, 100 if k == 9 else 103, 105) for k in range(28)]
 
 
+def quiet_day(range_high: float, range_low: float) -> list[Candle]:
+    """An Asian session inside the given range, then a 07:00 candle that closes above it."""
+    middle = (range_high + range_low) / 2
+    asian = [candle(MONDAY + STEP * k, middle, range_high, range_low, middle) for k in range(28)]
+    return asian + [candle(at(MONDAY, 7), middle, range_high + 0.3, middle, range_high + 0.26)]
+
+
 def at(day: datetime, hour: int, minute: int = 0) -> datetime:
     return day + timedelta(hours=hour, minutes=minute)
 
@@ -70,6 +77,13 @@ class FindSetupTest(unittest.TestCase):
         saturday = MONDAY - timedelta(days=2)
         candles = asian_session(saturday) + [candle(at(saturday, 7), 105, 113, 105, 112)]
         self.assertIsNone(find_setup(candles, at(saturday, 8), PARAMS))
+
+    def test_skips_day_whose_target_does_not_pay_twice_the_fees(self) -> None:
+        # Fees are 0.08% of the price: $2.91 per oz at 3641.59, so the target must be at least $5.83.
+        christmas = quiet_day(3641.59, 3638.94)  # 25/12/2026: a target of $2.65, a loss even when it is hit
+        self.assertIsNone(find_setup(christmas, at(MONDAY, 7, 16), PARAMS))
+        self.assertIsNone(find_setup(quiet_day(3641.59, 3635.80), at(MONDAY, 7, 16), PARAMS))  # $5.79
+        self.assertEqual(find_setup(quiet_day(3641.59, 3635.70), at(MONDAY, 7, 16), PARAMS).side, "LONG")  # $5.89
 
     def test_skips_day_with_missing_asian_candles(self) -> None:
         candles = asian_session()[:20] + [candle(at(MONDAY, 7), 105, 113, 105, 112)]
